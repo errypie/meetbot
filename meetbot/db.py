@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS service_errors (
     at TEXT NOT NULL,
     resolved INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS cache (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cache_updated ON cache(updated_at);
 """
 INVITE_STATUSES = ("new", "seen", "done")
 
@@ -173,6 +179,33 @@ class Database:
         since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
         return {r["source"]: r["n"] for r in self._q(
             "SELECT source, COUNT(*) AS n FROM service_errors WHERE at >= ? GROUP BY source", (since,))}
+
+    # --- локальный кэш данных Exchange (stale-while-revalidate) -------------------
+    def cache_get(self, key: str) -> Optional[tuple]:
+        """Возвращает (value, updated_at_epoch) или None."""
+        rows = self._q("SELECT value, updated_at FROM cache WHERE key = ?", (key,))
+        if not rows:
+            return None
+        try:
+            return json.loads(rows[0]["value"]), float(rows[0]["updated_at"])
+        except ValueError:
+            return None
+
+    def cache_set(self, key: str, value: Any, updated_at: Optional[float] = None) -> None:
+        import time as _time
+        ts = _time.time() if updated_at is None else float(updated_at)
+        self._q("INSERT OR REPLACE INTO cache(key, value, updated_at) VALUES (?, ?, ?)",
+                (key, json.dumps(value, ensure_ascii=False), ts))
+
+    def cache_delete_prefix(self, *prefixes: str) -> None:
+        with self._lock:
+            for p in prefixes:
+                self._conn.execute("DELETE FROM cache WHERE key LIKE ?", (p + "%",))
+            self._conn.commit()
+
+    def cache_prune(self, max_age_s: float = 7 * 86400) -> None:
+        import time as _time
+        self._q("DELETE FROM cache WHERE updated_at < ?", (_time.time() - max_age_s,))
 
 
 def _invite_row(row: sqlite3.Row) -> dict:

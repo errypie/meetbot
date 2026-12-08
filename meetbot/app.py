@@ -386,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("POST", "/api/poll")
     def poll(self):
-        added = self.worker.poll_once()
+        added = self.worker.poll_once(force=True)
         self._json({"added": added, "error": self.worker.status["last_error"]})
 
     # --- люди, окна, переговорные -------------------------------------------------

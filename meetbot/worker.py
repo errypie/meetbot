@@ -83,8 +83,47 @@ class Worker:
         self._names: Dict[str, tuple] = {}
         self._body_links: Dict[str, tuple] = {}
         self._triage_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
+        self._refreshing: set = set()
         self.started_at = time.time()
         self.status: Dict[str, Optional[str]] = {"last_poll": None, "last_error": None, "last_ok": None}
+
+    def _cached(self, key: str, fresh_s: float, stale_s: float, loader: Callable):
+        """Stale-while-revalidate кэш в SQLite: мгновенный ответ из БД + тихое обновление в фоне."""
+        hit = self.db.cache_get(key)
+        now = time.time()
+        if hit is not None:
+            val, updated_at = hit
+            age = now - updated_at
+            if age < fresh_s:
+                return val
+            if age < stale_s:
+                self._refresh_bg(key, loader)
+                return val
+        val = loader()
+        self.db.cache_set(key, val)
+        return val
+
+    def _refresh_bg(self, key: str, loader: Callable) -> None:
+        with self._refresh_lock:
+            if key in self._refreshing:
+                return
+            self._refreshing.add(key)
+
+        def _run():
+            try:
+                val = loader()
+                self.db.cache_set(key, val)
+            except Exception:  # noqa: BLE001 — фоновый сбой не ломает уже отданный кэш
+                pass
+            finally:
+                with self._refresh_lock:
+                    self._refreshing.discard(key)
+
+        threading.Thread(target=_run, name="cache-refresh", daemon=True).start()
+
+    def _invalidate_cache(self, *prefixes: str) -> None:
+        self.db.cache_delete_prefix(*prefixes)
 
     @property
     def fake(self) -> bool:
@@ -118,6 +157,7 @@ class Worker:
         with self._source_lock:
             if not self._factory:
                 self._source = None
+        self._invalidate_cache("events:", "event:", "invite_detail:", "shared:", "rooms", "my_hours:")
         self.wake()
 
     def _call(self, fn, *args):
@@ -143,7 +183,7 @@ class Worker:
             self._wake.wait(max(5, int(s["poll_seconds"])))
             self._wake.clear()
 
-    def poll_once(self, s: Optional[dict] = None) -> int:
+    def poll_once(self, s: Optional[dict] = None, force: bool = False) -> int:
         s = s or self.db.settings()
         since = fetch_since(self.db.get_state("watermark"), int(s["initial_days"]))
         self.status["last_poll"] = now_iso()
@@ -156,6 +196,8 @@ class Worker:
         if found:
             self.db.set_state("watermark", max(i["received_at"] for i in found))
         self.status.update(last_error=None, last_ok=now_iso())
+        if new_ids or force:
+            self._invalidate_cache("events:", "invite_detail:", "event:", "shared:")
         for iid in new_ids:
             try:
                 self.triage(iid)
@@ -166,21 +208,28 @@ class Worker:
     # --- календарь ----------------------------------------------------------------
     def events(self, start: datetime, end: datetime) -> List[dict]:
         _check_range(start, end)
-        out = [_with_link(e) for e in cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))]
-        return self.links_from_bodies(out)
+        key = "events:{}:{}".format(
+            start.astimezone(timezone.utc).isoformat(timespec="minutes"),
+            end.astimezone(timezone.utc).isoformat(timespec="minutes"),
+        )
+        return self._cached(key, 60, 86400, lambda: self.links_from_bodies(
+            [_with_link(e) for e in cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))]
+        ))
 
     def links_from_bodies(self, events: List[dict]) -> List[dict]:
         """В месте написано «Jazz», а ссылка — только в тексте приглашения: дочитываем описания этих встреч
-        (одним запросом, кэш на 10 минут), чтобы кнопка Jazz была и в сетке календаря."""
+        (одним запросом, кэш в SQLite на сутки), чтобы кнопка Jazz была и в сетке календаря."""
         now = time.time()
         need = []
         for e in events:
             if e.get("online") or not e.get("id") or not links.mentioned(e.get("location") or ""):
                 continue
-            hit = self._body_links.get(e["id"])
-            if hit and now - hit[0] < LINK_TTL:
-                if hit[1]:
-                    e["online"] = hit[1]
+            hit = self._body_links.get(e["id"]) or self.db.cache_get("link:" + e["id"])
+            if hit and now - hit[1 if isinstance(hit[1], float) else 0] < 86400:
+                link_val = hit[0] if isinstance(hit[1], float) else hit[1]
+                self._body_links[e["id"]] = (now, link_val)
+                if link_val:
+                    e["online"] = link_val
                     _with_link(e)
             else:
                 need.append(e)
@@ -189,10 +238,11 @@ class Worker:
             try:
                 bodies = self._call(lambda src: src.bodies([e["id"] for e in need]))
             except (CalendarError, ValueError):
-                bodies = None  # сбой не кэшируем: кнопка появится при следующем обновлении
+                bodies = None
             for e in need if bodies is not None else []:
                 link = links.find(bodies.get(e["id"]) or "")
                 self._body_links[e["id"]] = (now, link)
+                self.db.cache_set("link:" + e["id"], link, now)
                 _with_link(e, bodies.get(e["id"]) or "")
         if len(self._body_links) > 2000:
             self._body_links = {k: v for k, v in self._body_links.items() if now - v[0] < LINK_TTL}
@@ -200,19 +250,24 @@ class Worker:
 
     def event(self, event_id: str, remote_images: bool = True) -> dict:
         """Встреча целиком. doc — описание в том же виде, что в Outlook, для iframe srcdoc."""
-        out = dict(self._call(lambda src: src.event(event_id)))
-        raw, inline = out.pop("body_html", "") or "", out.pop("inline", None) or {}
-        _with_link(out, out.get("body") or "", raw)
-        if raw.strip():
-            out["doc"], out["blocked"] = html_view.render(raw, {k.lower(): v for k, v in inline.items()}, remote_images)
-        elif (out.get("body") or "").strip():
-            out["doc"], out["blocked"] = html_view.text_document(out["body"]), 0
-        else:
-            out["doc"], out["blocked"] = None, 0
-        self.with_names(out.get("required", []) + out.get("optional", []))
-        self.with_names([out], "organizer", "organizer_name")
-        cats_mod.paint(self.categories(), [out])
-        return out
+        key = "event:{}:{}".format(event_id, 1 if remote_images else 0)
+
+        def _load():
+            out = dict(self._call(lambda src: src.event(event_id)))
+            raw, inline = out.pop("body_html", "") or "", out.pop("inline", None) or {}
+            _with_link(out, out.get("body") or "", raw)
+            if raw.strip():
+                out["doc"], out["blocked"] = html_view.render(raw, {k.lower(): v for k, v in inline.items()}, remote_images)
+            elif (out.get("body") or "").strip():
+                out["doc"], out["blocked"] = html_view.text_document(out["body"]), 0
+            else:
+                out["doc"], out["blocked"] = None, 0
+            self.with_names(out.get("required", []) + out.get("optional", []))
+            self.with_names([out], "organizer", "organizer_name")
+            cats_mod.paint(self.categories(), [out])
+            return out
+
+        return self._cached(key, 120, 86400, _load)
 
     # --- категории ---------------------------------------------------------------
     def categories(self) -> List[dict]:
@@ -222,6 +277,7 @@ class Worker:
     def save_categories(self, raw) -> List[dict]:
         cleaned = cats_mod.clean(raw)
         self.db.set_state("categories", cleaned)
+        self._invalidate_cache("events:", "event:", "invite_detail:")
         return cleaned
 
     def triage(self, iid: int, allow_auto: bool = True) -> Optional[dict]:
@@ -327,15 +383,20 @@ class Worker:
 
     # --- ФИО вместо логинов ------------------------------------------------------------
     def names(self, emails: Sequence[str], limit: int = NAME_LOOKUPS) -> Dict[str, str]:
-        """ФИО из адресной книги по адресам: {адрес в нижнем регистре: ФИО}. Кэш на сутки; кого не нашли — пусто."""
-        out, lookups = {}, 0
+        """ФИО из адресной книги по адресам: {адрес в нижнем регистре: ФИО}. Кэш в SQLite на 7 дней."""
+        out, lookups, now = {}, 0, time.time()
         for email in emails:
             key = (email or "").strip().lower()
             if not EMAIL_RE.match(key) or key in out:
                 continue
             hit = self._names.get(key)
-            if hit and time.time() - hit[0] < NAME_TTL:
+            if hit and now - hit[0] < NAME_TTL:
                 out[key] = hit[1]
+                continue
+            db_hit = self.db.cache_get("name:" + key)
+            if db_hit and now - db_hit[1] < 7 * 86400:
+                self._names[key] = (now, db_hit[0])
+                out[key] = db_hit[0]
                 continue
             if lookups >= limit:
                 continue
@@ -345,7 +406,8 @@ class Worker:
             except (CalendarError, ValueError):
                 continue  # сбой не кэшируем
             name = next((p["name"] for p in found if p["email"].lower() == key and not is_login(p.get("name"), key)), "")
-            self._names[key] = (time.time(), name)
+            self._names[key] = (now, name)
+            self.db.cache_set("name:" + key, name, now)
             out[key] = name
         return out
 
@@ -379,37 +441,45 @@ class Worker:
         return items
 
     def invite(self, iid: int) -> dict:
-        """Приглашение с разбором: мои пересечения, занятость участников в это время и свободные окна."""
+        """Приглашение с разбором: мои пересечения, занятость участников и свободные окна (кэш в SQLite)."""
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
-        _with_link(inv, inv.get("body") or "")
-        self.with_names(inv.get("required", []) + inv.get("optional", []))
-        self.with_names([inv], "organizer", "organizer_name")
-        if inv["kind"] != "request" or not inv.get("start"):
-            return inv
-        s = self.db.settings()
-        start, end = parse_iso(inv["start"]), parse_iso(inv["end"])
-        me = self._call(lambda src: src.me()).lower()
-        people = [p["email"] for p in inv.get("required", []) + inv.get("optional", [])
-                  if p.get("email") and p["email"].lower() != me][:MAX_PEOPLE]
-        mine = self.events(start - timedelta(days=1), start + timedelta(days=int(s["slot_search_days"]) + 1))
-        inv["conflicts"] = conflicts(mine, start, end, [inv.get("calendar_id")])
-        fb = self._call(lambda src: src.free_busy(people, start, end)) if people else {}
-        known = {p["email"].lower(): p.get("name") or "" for p in inv.get("required", []) + inv.get("optional", [])
-                 if p.get("email")}
-        inv["attendees_busy"] = [
-            {"email": email, "name": known.get(email.lower(), ""), "error": info.get("error"),
-             "conflicts": [b for b in info.get("blocks") or [] if b.get("busy_type") not in ("Free",)
-                           and parse_iso(b["start"]) < end and parse_iso(b["end"]) > start]}
-            for email, info in fb.items()]
-        self.with_names(inv["attendees_busy"])
-        own_busy = [e for e in mine if e.get("id") != inv.get("calendar_id")]
-        inv["free_slots"] = [] if inv.get("all_day") else self._slots(own_busy, start, end - start, s)
         if inv.get("status") == "new":
             self.db.set_invite_status(iid, "seen")
             inv["status"] = "seen"
-        return inv
+        if inv["kind"] != "request" or not inv.get("start"):
+            _with_link(inv, inv.get("body") or "")
+            return inv
+
+        def _analyze():
+            cur = self.db.invite(iid) or inv
+            _with_link(cur, cur.get("body") or "")
+            self.with_names(cur.get("required", []) + cur.get("optional", []))
+            self.with_names([cur], "organizer", "organizer_name")
+            s = self.db.settings()
+            start, end = parse_iso(cur["start"]), parse_iso(cur["end"])
+            me = self._call(lambda src: src.me()).lower()
+            people = [p["email"] for p in cur.get("required", []) + cur.get("optional", [])
+                      if p.get("email") and p["email"].lower() != me][:MAX_PEOPLE]
+            mine = self.events(start - timedelta(days=1), start + timedelta(days=int(s["slot_search_days"]) + 1))
+            cur["conflicts"] = conflicts(mine, start, end, [cur.get("calendar_id")])
+            fb = self._call(lambda src: src.free_busy(people, start, end)) if people else {}
+            known = {p["email"].lower(): p.get("name") or "" for p in cur.get("required", []) + cur.get("optional", [])
+                     if p.get("email")}
+            cur["attendees_busy"] = [
+                {"email": email, "name": known.get(email.lower(), ""), "error": info.get("error"),
+                 "conflicts": [b for b in info.get("blocks") or [] if b.get("busy_type") not in ("Free",)
+                               and parse_iso(b["start"]) < end and parse_iso(b["end"]) > start]}
+                for email, info in fb.items()]
+            self.with_names(cur["attendees_busy"])
+            own_busy = [e for e in mine if e.get("id") != cur.get("calendar_id")]
+            cur["free_slots"] = [] if cur.get("all_day") else self._slots(own_busy, start, end - start, s)
+            return cur
+
+        res = dict(self._cached("invite_detail:{}".format(iid), 300, 86400, _analyze))
+        res["status"] = inv["status"]
+        return res
 
     def _slots(self, busy: List[dict], start: datetime, duration: timedelta, s: dict) -> List[dict]:
         """Мои свободные окна для переноса приглашения: моё рабочее время из Outlook или из настроек."""
@@ -428,7 +498,7 @@ class Worker:
 
     # --- рабочее время ------------------------------------------------------------
     def _my_work_hours(self, s: dict) -> Optional[dict]:
-        """Моё рабочее время из Outlook (кэш на 10 минут) или None — тогда действуют часы из настроек."""
+        """Моё рабочее время из Outlook (кэш в SQLite на 6 часов) или None — тогда действуют часы из настроек."""
         if s["work_hours_source"] != "outlook":
             return None
         at, cached = self._my_hours
@@ -436,9 +506,16 @@ class Worker:
             return cached
         try:
             me = self._call(lambda src: src.me())
+        except CalendarError:
+            return None
+
+        def _fetch():
             now = datetime.now(timezone.utc)
             info = self._call(lambda src: src.free_busy([me], now, now + timedelta(days=1))).get(me) or {}
-            cached = info.get("working_hours")
+            return info.get("working_hours")
+
+        try:
+            cached = self._cached("my_hours:" + me.lower(), 21600, 7 * 86400, _fetch)
         except CalendarError:
             cached = None
         self._my_hours = (time.time(), cached)
@@ -488,6 +565,7 @@ class Worker:
                     if proposed_start else None,
                     "proposed_end": proposed_end.astimezone(timezone.utc).isoformat(timespec="seconds")
                     if proposed_end else None, "by": by, "sent": send}
+        self._invalidate_cache("events:", "event:", "invite_detail:")
         return self.db.update_invite(iid, "done", {"my_response": result["my_response"], "answered": answered})
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, attendees: Sequence[str],
@@ -529,6 +607,7 @@ class Worker:
             all_day=all_day, free_busy=free_busy, private=private, reminder=reminder,
             categories=cats, recurrence=rec))
         cats_mod.paint(self.categories(), [ev])
+        self._invalidate_cache("events:", "event:", "invite_detail:")
         return _with_link(ev, body or "")
 
     def update_event(self, event_id: str, data: dict) -> dict:
@@ -591,6 +670,7 @@ class Worker:
             patch["categories"] = [str(c).strip()[:60] for c in (data["categories"] or []) if str(c).strip()][:20]
         ev = self._call(lambda src: src.update_event(event_id, patch, scope=scope))
         cats_mod.paint(self.categories(), [ev])
+        self._invalidate_cache("events:", "event:", "invite_detail:")
         return _with_link(ev, patch.get("body") or "")
 
     def delete_event(self, event_id: str, scope: str = "occurrence", message: str = "") -> dict:
@@ -599,7 +679,9 @@ class Worker:
             raise ValueError("Нужен id события")
         if scope not in SCOPES:
             raise ValueError("scope: occurrence или series")
-        return self._call(lambda src: src.delete_event(event_id, scope=scope, message=(message or "").strip()[:2000]))
+        res = self._call(lambda src: src.delete_event(event_id, scope=scope, message=(message or "").strip()[:2000]))
+        self._invalidate_cache("events:", "event:", "invite_detail:")
+        return res
 
     def respond_event(self, event_id: str, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
                       proposed_end: Optional[datetime] = None, send: bool = True, scope: str = "occurrence") -> dict:
@@ -634,6 +716,7 @@ class Worker:
                         "proposed_end": proposed_end.astimezone(timezone.utc).isoformat(timespec="seconds")
                         if proposed_end else None, "by": "me", "sent": send}
             self.db.update_invite(linked["id"], "done", {"my_response": result["my_response"], "answered": answered})
+        self._invalidate_cache("events:", "event:", "invite_detail:")
         return {"id": event_id, "my_response": result["my_response"], "sent": send}
 
     def remove_cancelled_invite(self, iid: int) -> dict:
@@ -646,6 +729,7 @@ class Worker:
                 self._call(lambda src: src.delete_event(inv["calendar_id"], scope="occurrence", message=""))
             except CalendarError:
                 pass
+        self._invalidate_cache("events:", "event:", "invite_detail:")
         return self.db.update_invite(iid, "done", {"removed": True})
 
     def attachment(self, event_id: str, attachment_id: str) -> Optional[tuple]:
@@ -730,19 +814,28 @@ class Worker:
     def shared(self, email: str, start: datetime, end: datetime) -> dict:
         _check_range(start, end)
         email = _emails([email])[0]
-        out = dict(self._call(lambda src: src.shared_events(email, start, end)))
-        out["name"] = self.names([email]).get(email.lower(), "")
-        out["events"] = [_with_link(dict(e)) for e in out.get("events") or []]
-        if out.get("mode") == "full":
-            self.links_from_bodies(out["events"])
-        return out
+        key = "shared:{}:{}:{}".format(
+            email.lower(),
+            start.astimezone(timezone.utc).isoformat(timespec="minutes"),
+            end.astimezone(timezone.utc).isoformat(timespec="minutes"),
+        )
+
+        def _load():
+            out = dict(self._call(lambda src: src.shared_events(email, start, end)))
+            out["name"] = self.names([email]).get(email.lower(), "")
+            out["events"] = [_with_link(dict(e)) for e in out.get("events") or []]
+            if out.get("mode") == "full":
+                self.links_from_bodies(out["events"])
+            return out
+
+        return self._cached(key, 120, 86400, _load)
 
     def my_name(self) -> str:
         me = self._call(lambda src: src.me())
         return self.names([me]).get(me.lower(), "")
 
     def rooms(self) -> List[dict]:
-        return self._call(lambda src: src.rooms())
+        return self._cached("rooms", 86400, 7 * 86400, lambda: self._call(lambda src: src.rooms()))
 
     def find_slots(self, attendees: Sequence[str], duration_min: int, start_from: Optional[datetime] = None,
                    days: Optional[int] = None, count: Optional[int] = None, include_me: bool = True) -> dict:
