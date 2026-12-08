@@ -1,6 +1,7 @@
 // Клиент meetbot API (см. ../openapi.yaml). Все времена от сервера — ISO в UTC.
 
 export interface Person { email: string; name: string; response?: string }
+export interface OnlineLink { url: string; kind: 'jazz' | 'teams' | 'zoom' | 'webex'; label: string }
 export interface DirectoryPerson extends Person { title?: string; department?: string }
 
 export interface CalEvent {
@@ -20,6 +21,9 @@ export interface CalEvent {
   recurring: boolean
   categories: string[]
   private: boolean
+  /** Ссылка на видеовстречу (Jazz первым); location тогда без длинного адреса, исходное место — location_raw */
+  online?: OnlineLink | null
+  location_raw?: string
   /** Категория meetbot по правилам и её цвет */
   category?: string | null
   color?: string | null
@@ -84,6 +88,7 @@ export interface Invite {
     proposed_end: string | null
     by?: 'me' | 'auto'
   } | null
+  online?: OnlineLink | null
   category?: string | null
   category_color?: string | null
   category_reason?: string | null
@@ -123,6 +128,8 @@ export interface NewMeeting {
   room?: string
   location?: string
   body?: string
+  /** Видеовстреча Jazz: моя ссылка из настроек попадёт в место и текст */
+  online?: boolean
 }
 
 export interface InviteDetail extends Invite {
@@ -171,6 +178,7 @@ export interface Settings {
   work_days: number[]
   work_hours_source: 'outlook' | 'settings'
   auto_reply: boolean
+  jazz_link: string
   free_slots_count: number
   slot_search_days: number
   llm_backend: 'proxy' | 'serve'

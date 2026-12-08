@@ -20,7 +20,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "work_end": "18:00",
     "work_days": [0, 1, 2, 3, 4],
     "work_hours_source": "outlook",
-    "auto_reply": True,  # общий выключатель авто-ответов категорий  # outlook — рабочее время из Outlook людей; settings — часы выше
+    "auto_reply": True,
+    "jazz_link": "",  # моя постоянная конференция SberJazz: подставляется в новые встречи с видеосвязью  # общий выключатель авто-ответов категорий  # outlook — рабочее время из Outlook людей; settings — часы выше
     "free_slots_count": 5,
     "slot_search_days": 14,
     # модель: giga-proxy по умолчанию, gigacode-serve по выбору

@@ -14,7 +14,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Sequence
 
-from . import workhours
+from . import links, workhours
 from .slots import local_tz
 
 SERVER_RE = re.compile(r"[a-zA-Z0-9.-]+")
@@ -277,6 +277,8 @@ def _invite_dict(item) -> dict:
                    optional=_attendees(getattr(item, "optional_attendees", None)),
                    recurring=bool(getattr(item, "recurrence", None)),
                    categories=list(getattr(item, "categories", None) or []))
+    # ссылка на Jazz часто только в href HTML-письма, а текстовая версия её теряет
+    out["online"] = links.find(out.get("location") or "", out["body"], _html_body(item))
     return out
 
 

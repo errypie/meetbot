@@ -295,7 +295,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(attendees, list) or not isinstance(optional, list):
             raise ApiError(400, "attendees и optional — списки адресов", "invalid_request")
         event = self.worker.create_meeting(str(b.get("subject") or ""), start, end, attendees, optional,
-                                           str(b.get("room") or ""), str(b.get("location") or ""), str(b.get("body") or ""))
+                                           str(b.get("room") or ""), str(b.get("location") or ""), str(b.get("body") or ""),
+                                           online=b.get("online") is True)
         self._json(event, 201)
 
     @route("POST", "/api/poll")
@@ -405,6 +406,8 @@ def clean_settings(body: dict, old: dict) -> dict:
     for key in ("llm_proxy_url", "llm_serve_url"):
         if not re.match(r"^https?://[^\s/]+", merged[key]):
             raise ApiError(400, "{} — адрес http(s)://…".format(key), "invalid_settings")
+    if merged["jazz_link"] and not (re.fullmatch(r"https://[^\s]+", merged["jazz_link"]) and len(merged["jazz_link"]) <= 500):
+        raise ApiError(400, "Ссылка Jazz — адрес https://…, например https://jazz.sberbank.ru/sber-…", "invalid_settings")
     if merged["ews_server"] and not re.fullmatch(r"[a-zA-Z0-9.-]+", merged["ews_server"]):
         raise ApiError(400, "Сервер Exchange — только DNS-имя, без https://", "invalid_settings")
     return out

@@ -57,6 +57,10 @@ export function SettingsSheet({ health, onClose, onSaved, onError, toast, onCate
           <button className="link" style={{ padding: 0 }} onClick={onCategories}>Настроить категории</button></div>
       </section>
       <section>
+        <h4>Видеосвязь</h4>
+        {field('Моя ссылка Jazz', 'jazz_link', 'Постоянная конференция SberJazz. Подставляется в новые встречи с видеосвязью')}
+      </section>
+      <section>
         <h4>Рабочее время</h4>
         <div className="settings-grid">
           <div className="field full"><label>Откуда брать</label>

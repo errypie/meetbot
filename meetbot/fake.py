@@ -35,15 +35,15 @@ ROOMS = [
 ]
 # (день недели, начало, минут, тема, место, организатор, участники, свободно/занято, категории)
 WEEKLY = [
-    (None, "10:00", 15, "Daily stand-up команды платежей", "Teams", ME, [0, 1, 2, 3], "Busy", ["Команда"]),
+    (None, "10:00", 15, "Daily stand-up команды платежей", "https://jazz.sberbank.ru/sber-pay-daily?psw=OkJ3", ME, [0, 1, 2, 3], "Busy", ["Команда"]),
     (0, "11:00", 60, "Планирование спринта", "К32 · 512", "petrova.av@sigma.example.ru", [0, 1, 2, 3, 5], "Busy",
      ["Спринт"]),
     (1, "15:00", 30, "1:1 с руководителем", "К32 · 301", "morozov.pa@sigma.example.ru", [5], "Busy", []),
     (2, "13:00", 60, "Обед", "", ME, [], "Free", []),
-    (2, "16:00", 90, "Приёмка релиза 24.12 (ПСИ)", "Teams", "sidorov.mk@sigma.example.ru", [1, 2, 4], "Busy",
+    (2, "16:00", 90, "Приёмка релиза 24.12 (ПСИ)", "К32 · 512", "sidorov.mk@sigma.example.ru", [1, 2, 4], "Busy",
      ["Релиз"]),
     (3, "12:00", 60, "Архитектурный комитет", "В19 · 105", "smirnov.da@sigma.example.ru", [3, 4], "Tentative", []),
-    (4, "17:00", 45, "Ретроспектива спринта", "Teams", "petrova.av@sigma.example.ru", [0, 1, 2, 3], "Busy",
+    (4, "17:00", 45, "Ретроспектива спринта", "JAZZ https://jazz.sberbank.ru/sber-retro-7f2", "petrova.av@sigma.example.ru", [0, 1, 2, 3], "Busy",
      ["Спринт"]),
 ]
 # Рабочее время в Outlook: (начало, конец, сдвиг пояса от моего в часах). Волкова из Омеги — на два часа восточнее.
@@ -214,7 +214,8 @@ class FakeCalendar:
         return {"item_id": "fake-inv-{}".format(idx), "message_id": "<fake-inv-{}@sigma.example.ru>".format(idx),
                 "kind": "request", "subject": subject, "sender": org, "sender_name": NAMES[org],
                 "received_at": to_iso(received), "body": body, "start": to_iso(s), "end": to_iso(e), "all_day": False,
-                "location": "Teams", "organizer": org, "organizer_name": NAMES[org],
+                "location": "https://jazz.sberbank.ru/sber-{}".format(_seed(subject) % 100000), "organizer": org,
+                "organizer_name": NAMES[org],
                 "calendar_id": "fake-cal-{}".format(idx), "my_response": "NoResponseReceived", "allow_new_time": True,
                 "required": [{"email": ME, "name": NAMES[ME], "response": ""}] +
                             [{"email": PEOPLE[i][0], "name": PEOPLE[i][1], "response": ""} for i in people],
@@ -354,8 +355,8 @@ RELEASE_HTML = _STYLE + """<div class="hdr">Приёмка релиза 24.12 ·
 <tr><td>Антифрод</td><td>1.9.3</td><td class="warn">замечания</td></tr>
 <tr><td>Личный кабинет</td><td>5.2.1</td><td class="ok">готов</td></tr></table>
 <p>Отчёт ПСИ: <a href="https://wiki.example.com/psi/24-12">wiki.example.com/psi/24-12</a></p>
-<p><img src="https://tracker.example.com/pixel.gif" width="1" height="1"> <b>Подключиться к собранию Teams</b><br>
-<a href="https://teams.example.com/l/meetup-join/19%3ameeting">Нажмите здесь, чтобы присоединиться</a></p></div>"""
+<p><img src="https://tracker.example.com/pixel.gif" width="1" height="1"> <b>Видеовстреча SberJazz</b><br>
+<a href="https://jazz.sberbank.ru/sber-psi-2412?psw=Q1w2">Подключиться к конференции</a></p></div>"""
 LEADERS_HTML = _STYLE + """<div class="hdr" style="background:#5b2bb5">Встреча лидеров · итоги квартала</div>
 <div class="box"><img src="cid:banner@meetbot" width="560"><ol><li>Итоги квартала — председатель правления</li>
 <li>Стратегия 2027 — блок технологий</li><li>Вопросы из зала</li></ol>

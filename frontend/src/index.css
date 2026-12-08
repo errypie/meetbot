@@ -367,3 +367,10 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .chip-p.person { padding-left: 4px }
 .chip-p.picking { padding: 0 4px; border-style: solid; width: 260px }
 .chip-p.picking .picker input { border: 0; height: 28px }
+.join { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px; font-size: 11px; font-weight: 600;
+  background: #21a038; color: #fff; text-decoration: none; white-space: nowrap; vertical-align: middle }
+.join:hover { background: #1a8a2f }
+.join.j-teams { background: #5b5fc7 } .join.j-zoom { background: #2d8cff } .join.j-webex { background: #07a0d4 }
+.join.big { font-size: 13px; padding: 6px 12px; border-radius: 8px; gap: 6px }
+.ev .join { margin-top: 3px; display: flex; width: max-content; max-width: 100% }
+.join-url { display: block; margin-top: 4px; overflow-wrap: anywhere }

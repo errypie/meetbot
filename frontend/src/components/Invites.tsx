@@ -4,6 +4,7 @@ import { advise } from '../assistant'
 import { range, shortDay } from '../time'
 import { Spark } from './icons'
 import { AvatarStack } from './People'
+import { JoinLink } from './JoinLink'
 
 interface Props {
   invites: Invite[]
@@ -60,7 +61,8 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
     <div className={`card${inv.status === 'new' ? ' new' : ''}`}>
       <div>
         <h3>{inv.subject}</h3>
-        <p className="meta">{inv.sender_name || inv.sender} · {when(inv)}{inv.location ? ` · ${inv.location}` : ''}</p>
+        <p className="meta">{inv.sender_name || inv.sender} · {when(inv)}{inv.location && inv.location !== inv.online?.label ? ` · ${inv.location}` : ''}
+          {inv.online && <> · <JoinLink link={inv.online} /></>}</p>
       </div>
       <div className="card-row">
         {inv.category && <span className="cat-pill" style={{ background: `${inv.category_color}22`, color: inv.category_color ?? undefined, borderColor: `${inv.category_color}55` }}

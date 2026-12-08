@@ -325,7 +325,7 @@ paths:
       summary: Создать встречу и разослать приглашения
       description: |
         Встреча появляется в моём календаре, участники и переговорная получают приглашения.
-        Ссылку Teams EWS создать не умеет: для онлайн-встречи передайте `location`, ссылку добавьте в Outlook.
+        Комнату Jazz EWS не создаёт: с `online: true` в место и текст встречи попадает `jazz_link` из настроек.
       requestBody:
         content:
           application/json:
@@ -341,6 +341,7 @@ paths:
                 room: {type: string, format: email, description: адрес переговорной из /api/rooms}
                 location: {type: string, maxLength: 255}
                 body: {type: string, maxLength: 20000}
+                online: {type: boolean, description: "добавить мою ссылку Jazz (jazz_link) в место и текст встречи"}
       responses:
         "201":
           description: Созданная встреча
@@ -528,6 +529,8 @@ components:
         recurring: {type: boolean}
         categories: {type: array, items: {type: string}, description: "категории Outlook; «Общебанковское» — мероприятие банка"}
         private: {type: boolean}
+        online: {allOf: [{$ref: "#/components/schemas/OnlineLink"}], nullable: true}
+        location_raw: {type: string, description: "исходное место, если в нём была ссылка (тогда location — «Jazz» или «К32 · 512 · Jazz»)"}
         category: {type: string, nullable: true, description: категория meetbot по правилам (без модели)}
         color: {type: string, nullable: true, description: "цвет категории, #rrggbb"}
     EventDetail:
@@ -542,6 +545,13 @@ components:
             series_id: {type: string, nullable: true}
             doc: {type: string, nullable: true, description: описание для iframe srcdoc; null — описания нет}
             blocked: {type: integer, description: сколько картинок из интернета скрыто}
+    OnlineLink:
+      type: object
+      description: "Ссылка на видеовстречу из места, текста или HTML-описания; Jazz важнее Teams, Zoom и Webex"
+      properties:
+        url: {type: string, example: "https://jazz.sberbank.ru/sber-abc?psw=x"}
+        kind: {type: string, enum: [jazz, teams, zoom, webex]}
+        label: {type: string, example: Jazz}
     Category:
       type: object
       required: [name]
@@ -655,6 +665,7 @@ components:
             proposed_start: {type: string, format: date-time, nullable: true}
             proposed_end: {type: string, format: date-time, nullable: true}
             by: {type: string, enum: [me, auto], description: "auto — ответил ассистент по правилу категории"}
+        online: {allOf: [{$ref: "#/components/schemas/OnlineLink"}], nullable: true}
         category: {type: string, nullable: true}
         category_color: {type: string, nullable: true}
         category_reason: {type: string, nullable: true, example: "в тексте «релиз»"}
@@ -732,6 +743,7 @@ components:
           default: outlook
           description: "outlook — рабочее время людей из Outlook (work_start/work_end/work_days — запасные); settings — только эти часы"
         auto_reply: {type: boolean, default: true, description: общий выключатель авто-ответов категорий}
+        jazz_link: {type: string, description: "моя постоянная конференция SberJazz (https://…); подставляется в новые встречи с online: true"}
         free_slots_count: {type: integer, minimum: 1, maximum: 20}
         slot_search_days: {type: integer, minimum: 1, maximum: 31}
         llm_backend: {type: string, enum: [proxy, serve], default: proxy}

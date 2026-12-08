@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, isBank, type Answer, type CalEvent, type EventDetail, type Invite, type Person } from '../api'
 import { longDay, range } from '../time'
 import { DocFrame } from './DocFrame'
+import { JoinLink } from './JoinLink'
 import { Spark } from './icons'
 import { Panel } from './Panel'
 import { PeopleBlock, RESP_TEXT } from './People'
@@ -74,7 +75,11 @@ export function EventPanel({ eventId, preview, invite, solo, onClose, onPlan, on
       size={d?.doc ? 'wide' : 'normal'} popoutUrl={`/?event=${encodeURIComponent(eventId)}`}>
       <div className="ep-rows">
         <div className="ep-row"><span className="ic">🕘</span><div>{longDay(s)}{ev.all_day ? ', весь день' : `, ${range(s, e)}`}{ev.recurring ? ' · повторяется' : ''}</div></div>
-        {ev.location && <div className="ep-row"><span className="ic">📍</span><div>{ev.location}</div></div>}
+        {ev.online && (
+          <div className="ep-row"><span className="ic" /><div><JoinLink link={ev.online} big text={`Подключиться к ${ev.online.label}`} />
+            <small className="why join-url">{ev.online.url}</small></div></div>
+        )}
+        {ev.location && ev.location !== ev.online?.label && <div className="ep-row"><span className="ic">📍</span><div>{ev.location}</div></div>}
         {(category || isBank(ev)) && (
           <div className="ep-row"><span className="ic">🏷</span><div>
             <span className="cat-pill" style={color ? { background: `${color}22`, color, borderColor: `${color}55` } : undefined}>{category ?? 'Общебанковское'}</span>

@@ -294,8 +294,9 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
               </select>
             </div>
             <div className="field"><label>Видеосвязь</label>
-              <button className="toggle" onClick={() => setOnline(!online)} title="Ссылку Teams EWS не создаёт: место будет «Teams», ссылку добавьте в Outlook">
-                Teams <span className={`sw${online ? ' on' : ''}`}><i /></span>
+              <button className="toggle" onClick={() => setOnline(!online)}
+                title={settings?.jazz_link ? `В приглашение попадёт ваша ссылка: ${settings.jazz_link}` : 'Укажите свою ссылку Jazz в настройках — она попадёт в приглашение'}>
+                Jazz <span className={`sw${online ? ' on' : ''}`}><i /></span>
               </button>
             </div>
           </div>

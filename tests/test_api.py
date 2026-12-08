@@ -312,6 +312,53 @@ class Api(unittest.TestCase):
             self.call("POST", "/api/invites/triage")
 
 
+    def test_jazz_links(self):
+        _, data, _ = self.call("GET", "/api/events")
+        daily = next(e for e in data["events"] if "stand-up" in e["subject"])
+        self.assertEqual(daily["location"], "Jazz")
+        self.assertEqual(daily["online"]["kind"], "jazz")
+        self.assertTrue(daily["online"]["url"].startswith("https://jazz.sberbank.ru/"))
+        retro = next(e for e in data["events"] if "Ретро" in e["subject"])
+        self.assertEqual(retro["location"], "Jazz")              # «JAZZ https://…» → «Jazz»
+        rel = next(e for e in data["events"] if "релиза" in e["subject"])
+        self.assertIsNone(rel["online"])                         # в списке ссылки нет: она только в описании
+        _, ev, _ = self.call("GET", "/api/event?id=" + urllib.request.quote(rel["id"]))
+        self.assertEqual(ev["online"]["url"], "https://jazz.sberbank.ru/sber-psi-2412?psw=Q1w2")  # из href в HTML
+        self.assertEqual(ev["location"], "К32 · 512")
+        _, inv, _ = self.call("GET", "/api/invites")
+        self.assertTrue(all(i["online"]["kind"] == "jazz" for i in inv["invites"] if i["kind"] == "request"))
+        bad = self.call("PUT", "/api/settings", {"jazz_link": "jazz.sberbank.ru/x"})
+        self.assertEqual(bad[0], 400)
+
+    def test_meeting_with_my_jazz_link(self):
+        link = "https://jazz.sberbank.ru/sber-ivanov?psw=1"
+        self.assertEqual(self.call("PUT", "/api/settings", {"jazz_link": link})[0], 200)
+        try:
+            # далеко вперёд, чтобы не занять окна, которые ищут другие тесты
+            start = (datetime.now(timezone.utc) + timedelta(days=45)).replace(minute=0, second=0, microsecond=0)
+            status, ev, _ = self.call("POST", "/api/meetings", {
+                "subject": "Созвон по Jazz", "start": start.isoformat(), "end": (start + timedelta(minutes=30)).isoformat(),
+                "attendees": ["petrova.av@sigma.example.ru"], "location": "К32 · 301", "online": True})
+            self.assertEqual(status, 201)
+            self.assertEqual(ev["online"]["url"], link)
+            self.assertEqual(ev["location"], "К32 · 301 · Jazz")
+        finally:
+            self.call("PUT", "/api/settings", {"jazz_link": ""})
+
+
+class LinksTest(unittest.TestCase):
+    def test_find_and_tidy(self):
+        from meetbot import links
+        self.assertEqual(links.find("https://jazz.sberbank.ru/sber-abc?psw=x.")["url"], "https://jazz.sberbank.ru/sber-abc?psw=x")
+        both = links.find("https://teams.microsoft.com/l/meetup-join/1", "или https://jazz.sberbank.ru/x")
+        self.assertEqual(both["kind"], "jazz")                    # Jazz важнее Teams
+        self.assertEqual(links.find('<a href="https://jazz.sberbank.ru/room">тут</a>')["url"], "https://jazz.sberbank.ru/room")
+        self.assertIsNone(links.find("К32 · 512", "https://wiki.example.com/page"))
+        j = links.find("https://jazz.sberbank.ru/x")
+        self.assertEqual(links.tidy_location("К32 · 512; https://jazz.sberbank.ru/x", j), "К32 · 512 · Jazz")
+        self.assertEqual(links.tidy_location("JAZZ https://jazz.sberbank.ru/x", j), "Jazz")
+
+
 class CategoriesTest(unittest.TestCase):
     def setUp(self):
         self.fake = FakeCalendar()

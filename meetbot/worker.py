@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 
-from . import categories as cats_mod, html_view, workhours
+from . import categories as cats_mod, html_view, links, workhours
 from .db import Database, now_iso
 from .exchange import CalendarError
 from .llm import LLMClient
@@ -157,12 +157,13 @@ class Worker:
     # --- календарь ----------------------------------------------------------------
     def events(self, start: datetime, end: datetime) -> List[dict]:
         _check_range(start, end)
-        return cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))
+        return [_with_link(e) for e in cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))]
 
     def event(self, event_id: str, remote_images: bool = True) -> dict:
         """Встреча целиком. doc — описание в том же виде, что в Outlook, для iframe srcdoc."""
         out = dict(self._call(lambda src: src.event(event_id)))
         raw, inline = out.pop("body_html", "") or "", out.pop("inline", None) or {}
+        _with_link(out, out.get("body") or "", raw)
         if raw.strip():
             out["doc"], out["blocked"] = html_view.render(raw, {k.lower(): v for k, v in inline.items()}, remote_images)
         elif (out.get("body") or "").strip():
@@ -284,7 +285,7 @@ class Worker:
 
     def invites(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[dict]:
         """Приглашения из базы с пересечениями в моём календаре на текущий момент."""
-        items = self.db.invites(status, kind)
+        items = [_with_link(i, i.get("body") or "") for i in self.db.invites(status, kind)]
         requests = [i for i in items if i["kind"] == "request" and i.get("start")]
         if requests:
             begin = min(parse_iso(i["start"]) for i in requests) - timedelta(hours=1)
@@ -303,6 +304,7 @@ class Worker:
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
+        _with_link(inv, inv.get("body") or "")
         if inv["kind"] != "request" or not inv.get("start"):
             return inv
         s = self.db.settings()
@@ -400,8 +402,9 @@ class Worker:
         return self.db.update_invite(iid, "done", {"my_response": result["my_response"], "answered": answered})
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, attendees: Sequence[str],
-                       optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "") -> dict:
-        """Новая встреча с рассылкой приглашений."""
+                       optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "",
+                       online: bool = False) -> dict:
+        """Новая встреча с рассылкой приглашений. online — видеовстреча Jazz: моя ссылка из настроек в месте и тексте."""
         subject = (subject or "").strip()
         if not subject or len(subject) > 255:
             raise ValueError("Тема встречи — от 1 до 255 символов")
@@ -418,8 +421,14 @@ class Worker:
         required = [a for a in required if a.lower() != me]
         if not required:
             raise ValueError("Нужен хотя бы один участник, кроме вас")
-        return self._call(lambda src: src.create_meeting(subject, start, end, required, optional, room,
-                                                         (location or "").strip()[:255], body or ""))
+        location = (location or "").strip()
+        if online:
+            link = self.db.settings()["jazz_link"]
+            location = " · ".join(x for x in (location, link or "Jazz") if x)
+            if link:
+                body = "{}\n\nПодключиться к видеовстрече Jazz: {}".format(body or "", link).strip()
+        return _with_link(self._call(lambda src: src.create_meeting(subject, start, end, required, optional, room,
+                                                                    location[:255], body or "")), body or "")
 
     # --- люди и переговорные ----------------------------------------------------
     def free_busy(self, emails: Sequence[str], start: datetime, end: datetime) -> Dict[str, dict]:
@@ -514,6 +523,17 @@ class Worker:
             "errors_24h": self.db.errors_last_day(),
             "uptime_s": int(time.time() - self.started_at),
         }
+
+
+def _with_link(item: dict, *texts: str) -> dict:
+    """online — ссылка на видеовстречу (Jazz первым) из места и текста; в location вместо адреса — «Jazz»."""
+    raw = item.get("location") or ""
+    link = links.find(raw, *texts) or item.get("online")  # у приглашений ссылку находит источник при получении
+    item["online"] = link
+    if link and raw:
+        item["location_raw"] = raw
+        item["location"] = links.tidy_location(raw, links.find(raw))
+    return item
 
 
 def _emails(values: Sequence[str]) -> List[str]:

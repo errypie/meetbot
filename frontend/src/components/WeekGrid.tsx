@@ -1,4 +1,5 @@
 import { isBank, isPending, type CalEvent } from '../api'
+import { JoinLink } from './JoinLink'
 import { DAY, MIN, WD_SHORT, hhmm, range, sameDay, startOfDay, weekday } from '../time'
 import { Spark } from './icons'
 
@@ -115,10 +116,11 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
                 const start = new Date(Date.parse(e.start)), end = new Date(Date.parse(e.end))
                 return (
                   <button key={(e.id ?? '') + e.start} className={cls} onClick={() => onEvent(e)}
-                    title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}`}
+                    title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${e.online ? `\n${e.online.url}` : ''}`}
                     style={{ ...paint, top, height: h, left: `calc(${lane * w}% + 4px)`, width: `calc(${w}% - ${lanes > 1 ? 6 : 8}px - ${other.length ? 8 : 0}px)` }}>
                     <b>{e.subject || '(без темы)'}</b>
-                    {h > 44 && <small>{range(start, end)}{e.location ? ` · ${e.location}` : ''}</small>}
+                    {h > 44 && <small>{range(start, end)}{e.location && e.location !== e.online?.label ? ` · ${e.location}` : ''}</small>}
+                    {e.online && h > 30 && <JoinLink link={e.online} inButton />}
                     {h > 70 && (isBank(e) || e.category) && <><br /><span className="tag">{isBank(e) ? 'Общебанковское' : e.category}</span></>}
                   </button>
                 )

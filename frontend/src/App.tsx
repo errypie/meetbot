@@ -168,11 +168,11 @@ export default function App() {
     const roomName = rooms.flatMap(l => l.rooms).find(r => r.email === d.room)?.name
     return api.createMeeting({
       subject: d.subject, start: d.slot.start, end: d.slot.end, attendees: d.people.map(p => p.email),
-      room: d.room || undefined, location: [roomName, d.online ? 'Teams' : ''].filter(Boolean).join(' · ') || undefined,
+      room: d.room || undefined, location: roomName || undefined, online: d.online,
       body: d.body || undefined,
     }).then(ev => {
       toast(`Приглашение «${ev.subject}» отправлено`,
-        `${longDay(new Date(ev.start))}, ${range(new Date(ev.start), new Date(ev.end))} · ${d.people.length} участн.${d.online ? ' · ссылку Teams добавьте в Outlook' : ''}`)
+        `${longDay(new Date(ev.start))}, ${range(new Date(ev.start), new Date(ev.end))} · ${d.people.length} участн.${d.online && !settings?.jazz_link ? ' · свою ссылку Jazz укажите в настройках' : ''}`)
       setPlan(null)
       if (startOfDay(new Date(ev.start)) < rangeStart || new Date(ev.start) >= rangeEnd) setAnchor(startOfDay(new Date(ev.start)))
       loadEvents()
