@@ -209,8 +209,9 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
   // временная шкала
   const hStart = myHours?.start ?? settings?.work_start ?? '09:00', hEnd = myHours?.end ?? settings?.work_end ?? '18:00'
   const otherWork = Object.values(fb).flatMap(i => i.work ?? []).filter(w => slotDay && inDayRange(w, slotDay))
-  const ws = Math.min(Math.floor(parseHM(hStart) / 60), ...otherWork.map(w => new Date(w.start).getHours()))
-  const we = Math.max(Math.ceil(parseHM(hEnd) / 60), ...otherWork.map(w => { const d = new Date(w.end); return d.getHours() + (d.getMinutes() ? 1 : 0) || 24 }))
+  const slotHours = slot && !allDay ? [new Date(slot.start).getHours(), Math.min(24, new Date(slot.end).getHours() + (new Date(slot.end).getMinutes() ? 1 : 0))] : []
+  const ws = Math.min(Math.floor(parseHM(hStart) / 60), ...otherWork.map(w => new Date(w.start).getHours()), ...(slotHours.length ? [slotHours[0]] : []))
+  const we = Math.max(Math.ceil(parseHM(hEnd) / 60), ...otherWork.map(w => { const d = new Date(w.end); return d.getHours() + (d.getMinutes() ? 1 : 0) || 24 }), ...(slotHours.length ? [slotHours[1]] : []))
   const hours = Array.from({ length: we - ws }, (_, i) => ws + i)
   const pct = (t: number) => slotDay ? ((t - slotDay.getTime()) / MIN / 60 - ws) / (we - ws) * 100 : 0
   const inDay = (s: number, e: number) => slotDay && s < slotDay.getTime() + DAY && e > slotDay.getTime()

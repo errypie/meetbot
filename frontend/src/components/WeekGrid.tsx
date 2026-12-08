@@ -21,6 +21,8 @@ interface Props {
   events: CalEvent[]
   overlays: Overlay[]
   hours: [number, number]
+  /** Рабочие часы в минутах от начала дня [startMin, endMin] — внерабочее время слегка приглушается, но доступно */
+  workHours?: [number, number]
   now: Date
   suggest: [number, number] | null
   onEvent: (e: CalEvent) => void
@@ -58,17 +60,18 @@ function layout<T>(items: T[], span: (x: T) => [number, number]): Placed<T>[] {
   return out
 }
 
-export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onCreateSlot, onMoveEvent, onSuggest, selected, loading, hourPx: HOUR = 64 }: Props) {
+export function WeekGrid({ days, events, overlays, hours, workHours, now, suggest, onEvent, onCreateSlot, onMoveEvent, onSuggest, selected, loading, hourPx: HOUR = 64 }: Props) {
   const [h0, h1] = hours
   const cols = `56px repeat(${days.length}, minmax(0, 1fr))`
   const gridRef = useRef<HTMLDivElement>(null)
   const [drag, setDrag] = useState<DragState | null>(null)
   const suppressClick = useRef(false)
 
-  // автопрокрутка к текущему времени при первом рендере
+  // автопрокрутка к началу рабочего дня (на час раньше, чтобы сразу видеть и утро, и вечер)
   useEffect(() => {
     if (!gridRef.current) return
-    const targetH = Math.max(h0, Math.min(h1 - 2, now.getHours() - 1))
+    const workStartH = workHours ? Math.floor(workHours[0] / 60) : 9
+    const targetH = Math.max(h0, Math.min(h1 - 4, workStartH - 1))
     gridRef.current.scrollTop = Math.max(0, (targetH - h0) * HOUR)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -165,6 +168,12 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
             <div key={ds} className={`col${sameDay(d, now) ? ' cur' : ''}`} style={{ height: (h1 - h0) * HOUR }}
               title="Двойной клик — создать встречу в это время"
               onDoubleClick={ev => handleColDoubleClick(ev, ds)}>
+              {workHours && workHours[0] > h0 * 60 && (
+                <div className="off-band" style={{ top: 0, height: ((workHours[0] / 60) - h0) * HOUR }} />
+              )}
+              {workHours && workHours[1] < h1 * 60 && (
+                <div className="off-band" style={{ top: ((workHours[1] / 60) - h0) * HOUR, bottom: 0 }} />
+              )}
               {suggest && suggest[0] >= ds && suggest[0] < de && (
                 <button className="ev suggest" style={{ top: y(suggest[0], ds), height: y(suggest[1], ds) - y(suggest[0], ds) - 2, left: 4, right: 14 }}
                   onClick={() => onSuggest(suggest[0], suggest[1])} title="Запланировать в это окно">

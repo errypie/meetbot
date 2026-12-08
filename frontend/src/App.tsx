@@ -11,7 +11,7 @@ import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
 import { JoinLink } from './components/JoinLink'
 import { BellIco, Gear, MoonIco, SearchIco, Spark, SunIco } from './components/icons'
-import { DAY, MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, startOfDay, startOfWeek } from './time'
+import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, startOfDay, startOfWeek } from './time'
 
 type View = 'day' | 'workweek' | 'week' | 'month'
 interface Toast { id: number; text: string; sub?: string; err?: boolean }
@@ -196,18 +196,7 @@ export default function App() {
   const overlays: Overlay[] = colleagues.filter(c => c.on).map(c => ({ ...c, events: shared[c.email] ?? [] }))
   const owners = Object.fromEntries(colleagues.map(c => [c.email, c]))
   const ws = parseHM(hoursSrc?.start ?? '09:00'), we = parseHM(hoursSrc?.end ?? '18:00')
-  const hours = useMemo<[number, number]>(() => {
-    let h0 = Math.floor(ws / 60), h1 = Math.ceil(we / 60)
-    for (const e of events) {
-      if (e.all_day) continue
-      const s = new Date(e.start), en = new Date(e.end)
-      if (!days.some(d => d.getTime() <= s.getTime() && s.getTime() < d.getTime() + DAY)) continue
-      h0 = Math.min(h0, s.getHours())
-      const endH = startOfDay(en).getTime() > startOfDay(s).getTime() ? 24 : en.getHours() + (en.getMinutes() ? 1 : 0)
-      h1 = Math.max(h1, endH)
-    }
-    return [h0, h1]
-  }, [events, days, ws, we])
+  const hours: [number, number] = [0, 24]
   const today = startOfDay(now)
   const sum = daySummary(events, invites, today, ws, we, now)
   const showSuggest = view !== 'month' && days.some(d => d.getTime() === today.getTime())
@@ -452,7 +441,7 @@ export default function App() {
           ? <MonthGrid anchor={anchor} events={visible} overlays={overlays} now={now}
               onDay={d => { setAnchor(d); setView('day') }}
               onEvent={e => e.id && openEvent(e.id, e)} />
-          : <WeekGrid days={days} events={visible} overlays={overlays} hours={hours} now={now}
+          : <WeekGrid days={days} events={visible} overlays={overlays} hours={hours} workHours={[ws, we]} now={now}
               suggest={showSuggest && sum.free ? [sum.free[0], Math.min(sum.free[1], sum.free[0] + 60 * MIN)] : null}
               onEvent={e => e.id && openEvent(e.id, e)}
               onCreateSlot={(start, end) => openPlan({ manualSlot: { start, end }, duration: Math.round((end.getTime() - start.getTime()) / MIN) })}

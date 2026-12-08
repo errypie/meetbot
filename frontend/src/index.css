@@ -581,3 +581,7 @@ input[type="checkbox"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba
 :root[data-theme="dark"] .ava-stack .avatar { box-shadow: 0 0 0 2px var(--lowest) }
 :root[data-theme="dark"] .grid-loading { background: rgba(20, 21, 25, .6) }
 :root[data-theme="dark"] .grid-loading .loader { background: var(--low) }
+
+/* 6. Мягкое затемнение внерабочих часов в 24-часовой сетке (остаётся полностью кликабельным) */
+.col .off-band { position: absolute; left: 0; right: 0; background: rgba(113, 119, 134, .06); pointer-events: none }
+:root[data-theme="dark"] .col .off-band { background: rgba(0, 0, 0, .24) }
