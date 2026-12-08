@@ -90,10 +90,6 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         <span>Ассистент: {dec ? dec.reason : advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
       </div>
       {inv.auto_error && <div className="hint bad">Авто-ответ не отправлен: {inv.auto_error}</div>}
-      {inv.kind === 'request' && !declining && !(dec?.answer === 'accept' && dec.send === false) && (
-        <button className="btn silent-btn" disabled={busy} onClick={silent}
-          title="Встреча появится в календаре принятой, организатор письма не получит">Принять без ответа</button>
-      )}
       {declining ? (
         <div className="reply">
           <textarea autoFocus rows={3} placeholder="Комментарий организатору (необязательно)" value={message}
@@ -116,23 +112,28 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         ) : dec ? (
           <>
             {dec.answer !== 'decline' && <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>}
-            {(dec.answer !== 'accept' || dec.send === false) && <button disabled={busy} onClick={() => send('accept')}>Принять</button>}
+            {dec.answer !== 'accept' && (
+              <button disabled={busy} onClick={silent}
+                title="Встреча появится в календаре принятой, организатор письма не получит">Принять без ответа</button>
+            )}
             <button className={`main${dec.answer === 'decline' ? ' danger' : ''}`} disabled={busy}
-              onClick={() => dec.send === false ? silent() : send(dec.answer, dec.message || undefined, dec.proposed)}
-              title={dec.send === false ? 'Встреча появится в календаре принятой, организатор письма не получит' : dec.message ? `Комментарий: ${dec.message}` : ''}>
-              {busy ? <Dots size={5} count={3} /> : dec.send === false ? 'Принять без ответа'
+              onClick={() => dec.answer === 'accept' ? silent() : send(dec.answer, dec.message || undefined, dec.proposed)}
+              title={dec.answer === 'accept' ? 'Встреча появится в календаре принятой, организатор письма не получит' : dec.message ? `Комментарий: ${dec.message}` : ''}>
+              {busy ? <Dots size={5} count={3} /> : dec.answer === 'accept' ? 'Принять без ответа'
                 : dec.proposed ? `Предложить ${shortDay(new Date(dec.proposed.start))}, ${range(new Date(dec.proposed.start), new Date(dec.proposed.end))}`
-                : { accept: 'Принять', tentative: 'Под вопросом', decline: 'Отклонить' }[dec.answer]}
+                : { tentative: 'Под вопросом', decline: 'Отклонить' }[dec.answer]}
             </button>
           </>
         ) : advice.kind === 'accept' ? (
           <>
             <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>
-            <button className="main" disabled={busy} onClick={() => send('accept')}>{busy ? <Dots size={5} count={3} /> : 'Принять'}</button>
+            <button className="main" disabled={busy} onClick={silent}
+              title="Встреча появится в календаре принятой, организатор письма не получит">{busy ? <Dots size={5} count={3} /> : 'Принять без ответа'}</button>
           </>
         ) : (
           <>
-            <button disabled={busy} onClick={() => send('accept')}>Принять</button>
+            <button disabled={busy} onClick={silent}
+              title="Встреча появится в календаре принятой, организатор письма не получит">Принять без ответа</button>
             <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>
             <button className="main" disabled={busy || inv.allow_new_time === false}
               onClick={() => p.onPropose(inv, advice.kind === 'decline' ? 'decline' : 'tentative')}

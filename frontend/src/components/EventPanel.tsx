@@ -133,7 +133,6 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   const isOrganizer = !owner && (!ev.is_meeting || ev.my_response === 'Organizer')
   const canEdit = !owner && !ev.cancelled && isOrganizer
   const canAnswer = !owner && !ev.cancelled && ev.is_meeting && ev.my_response !== 'Organizer' && !isBank(ev)
-  const silentPreferred = dec?.answer === 'accept' && dec.send === false
 
   const scopeSwitch = ev.recurring && (
     <div className="seg" style={{ alignSelf: 'flex-start' }}>
@@ -169,8 +168,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
       <textarea rows={2} placeholder={`Комментарий для ${ev.organizer_name || ev.organizer || 'организатора'} (необязательно)`}
         value={comment} onChange={x => setComment(x.target.value)} />
       <div className="row wrap">
-        <button className={`btn${dec?.answer === 'accept' && !silentPreferred ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', true)}>Принять</button>
-        <button className={`btn${silentPreferred ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', false)}
+        <button className={`btn${dec?.answer === 'accept' ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', false)}
           title="Встреча останется принятой в вашем календаре, организатор письма не получит">Принять без ответа</button>
         <button className={`btn${dec?.answer === 'tentative' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('tentative', true)}>Под вопросом</button>
         <button className={`btn${dec?.answer === 'decline' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('decline', true)}>Отклонить</button>
