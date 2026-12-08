@@ -5,7 +5,7 @@ import { range, shortDay } from '../time'
 import { Spark } from './icons'
 import { AvatarStack } from './People'
 import { JoinLink } from './JoinLink'
-import { ReplyModal } from './ReplyModal'
+import { ReplyForm } from './ReplyForm'
 import { Dots, Loading } from './Loader'
 
 interface Props {
@@ -33,15 +33,20 @@ const when = (i: Invite) => {
 function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' | 'onRefresh' | 'loaded'> & { inv: Invite; open: boolean; onExpand: () => void }) {
   const [detail, setDetail] = useState<InviteDetail>()
   const [loadingDetail, setLoadingDetail] = useState(false)
-  const [declining, setDeclining] = useState(false)
+  const [replying, setReplying] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
-  const send = (answer: Answer, msg?: string, slot?: { start: string; end: string } | null) => {
+  const [replyError, setReplyError] = useState('')
+  const submit = (action: Promise<unknown>) => {
     setBusy(true)
-    p.onRespond(inv, answer, msg, slot ?? undefined).finally(() => setBusy(false))
+    setReplyError('')
+    action.catch(e => setReplyError(e.message || String(e))).finally(() => setBusy(false))
+  }
+  const send = (answer: Answer, msg?: string, slot?: { start: string; end: string } | null) => {
+    submit(p.onRespond(inv, answer, msg, slot ?? undefined))
   }
   /** «Не отправлять ответ», как в Outlook: встреча в календаре, организатор письма не получает */
-  const silent = () => { setBusy(true); p.onRespond(inv, 'accept', undefined, undefined, false).finally(() => setBusy(false)) }
+  const silent = () => submit(p.onRespond(inv, 'accept', undefined, undefined, false))
   const dec = inv.decision
   useEffect(() => {
     if (!open || detail || inv.kind !== 'request') return
@@ -105,18 +110,10 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         <span>Ассистент: {dec ? dec.reason : advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
       </div>
       {inv.auto_error && <div className="hint bad">Авто-ответ не отправлен: {inv.auto_error}</div>}
-      {declining && (
-        <ReplyModal
-          subject={inv.subject}
-          organizer={inv.organizer_name || inv.organizer || inv.sender_name || inv.sender}
-          initialMessage={message}
-          defaultFocus="decline"
-          busy={busy}
-          onClose={() => setDeclining(false)}
-          onSend={(ans, msg) => { setMessage(msg); setDeclining(false); send(ans, msg || undefined) }}
-        />
-      )}
-      <div className="acts">
+      {replyError && <p className="reply-error" role="alert">{replyError}</p>}
+      {replying && <ReplyForm organizer={inv.organizer_name || inv.organizer || inv.sender_name || inv.sender}
+        message={message} onChange={setMessage} busy={busy} onClose={() => setReplying(false)} onSend={send} />}
+      {!replying && <div className="acts">
         {inv.kind === 'cancel' ? (
           <>
             <button disabled={busy} onClick={() => p.onHide(inv)}>Скрыть</button>
@@ -126,7 +123,7 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
           </>
         ) : dec ? (
           <>
-            {dec.answer !== 'decline' && <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>}
+            {dec.answer !== 'decline' && <button disabled={busy} onClick={() => setReplying(true)}>Отклонить</button>}
             {dec.answer !== 'accept' && (
               <button disabled={busy} onClick={silent}
                 title="Встреча появится в календаре принятой, организатор письма не получит">Принять без ответа</button>
@@ -141,7 +138,7 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
           </>
         ) : advice.kind === 'accept' ? (
           <>
-            <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>
+            <button disabled={busy} onClick={() => setReplying(true)}>Отклонить</button>
             <button className="main" disabled={busy} onClick={silent}
               title="Встреча появится в календаре принятой, организатор письма не получит">{busy ? <Dots size={5} count={3} /> : 'Принять без ответа'}</button>
           </>
@@ -149,7 +146,7 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
           <>
             <button disabled={busy} onClick={silent}
               title="Встреча появится в календаре принятой, организатор письма не получит">Принять без ответа</button>
-            <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>
+            <button disabled={busy} onClick={() => setReplying(true)}>Отклонить</button>
             <button className="main" disabled={busy || inv.allow_new_time === false}
               onClick={() => p.onPropose(inv, advice.kind === 'decline' ? 'decline' : 'tentative')}
               title={inv.allow_new_time === false ? 'Организатор запретил предлагать другое время' : ''}>
@@ -157,12 +154,13 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
             </button>
           </>
         )}
-      </div>
+      </div>}
+      {!replying && inv.kind === 'request' && <button className="link reply-link" disabled={busy} onClick={() => setReplying(true)}>Ответить с комментарием</button>}
     </div>
   )
 }
 
-export function Invites({ invites, onRefresh, loaded = true, ...p }: Props) {
+export function Invites({ invites, onRefresh, loaded = true, reminder, sync, ...p }: Props & { reminder: React.ReactNode; sync: string }) {
   const open = invites.filter(i => i.status !== 'done')
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
   const isOpen = (i: Invite, idx: number) => expanded.has(i.id) || (expanded.size === 0 && idx < 2)
@@ -171,6 +169,8 @@ export function Invites({ invites, onRefresh, loaded = true, ...p }: Props) {
   const auto = invites.filter(i => i.answered?.by === 'auto' && Date.parse(i.answered.at) > dayAgo)
   return (
     <aside className="insp">
+      {reminder}
+      {sync && <small role="status">{sync}</small>}
       <div className="head">
         <h2>Приглашения{open.length ? ` · ${fresh ? `${fresh} нов.` : open.length}` : ''}</h2>
         <button className="link" onClick={onRefresh} title="Проверить почту сейчас">Обновить</button>

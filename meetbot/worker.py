@@ -83,6 +83,7 @@ class Worker:
         self._names: Dict[str, tuple] = {}
         self._body_links: Dict[str, tuple] = {}
         self._triage_lock = threading.Lock()
+        self.assistant_lock = threading.RLock()
         self._refresh_lock = threading.Lock()
         self._refreshing: set = set()
         self.started_at = time.time()

@@ -71,6 +71,14 @@ CREATE TABLE IF NOT EXISTS photos (
     content_type TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text',
+    text TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
 """
 INVITE_STATUSES = ("new", "seen", "done")
 
@@ -157,16 +165,16 @@ class Database:
             self._conn.commit()
             return bool(cur.rowcount)
 
-    def update_invite(self, iid: int, status: str, changes: dict) -> Optional[dict]:
+    def update_invite(self, iid: int, status: Optional[str], changes: dict) -> Optional[dict]:
         """Новый статус и поля приглашения (например, мой ответ)."""
-        if status not in INVITE_STATUSES:
+        if status is not None and status not in INVITE_STATUSES:
             raise ValueError("Статус: " + ", ".join(INVITE_STATUSES))
         with self._lock:
             rows = self._conn.execute("SELECT data FROM invites WHERE id = ?", (iid,)).fetchall()
             if not rows:
                 return None
             data = dict(json.loads(rows[0]["data"]), **changes)
-            self._conn.execute("UPDATE invites SET status = ?, data = ? WHERE id = ?",
+            self._conn.execute("UPDATE invites SET status = COALESCE(?, status), data = ? WHERE id = ?",
                                (status, json.dumps(data, ensure_ascii=False), iid))
             self._conn.commit()
         return self.invite(iid)
@@ -226,6 +234,53 @@ class Database:
         import time as _time
         self._q("INSERT OR REPLACE INTO photos(email, data, content_type, updated_at) VALUES (?, ?, ?, ?)",
                 (email.lower(), sqlite3.Binary(data) if data is not None else None, content_type, _time.time()))
+
+    # --- история чата с ассистентом -----------------------------------------------
+    def chat_messages(self, limit: int = 100) -> List[dict]:
+        rows = self._q("SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,))
+        out = []
+        for r in reversed(rows):
+            try:
+                payload = json.loads(r["payload"] or "{}")
+            except ValueError:
+                payload = {}
+            out.append({"id": r["id"], "role": r["role"], "kind": r["kind"], "text": r["text"],
+                        "payload": payload, "created_at": r["created_at"]})
+        return out
+
+    def chat_message(self, mid: int) -> Optional[dict]:
+        rows = self._q("SELECT * FROM chat_messages WHERE id = ?", (mid,))
+        if not rows:
+            return None
+        r = rows[0]
+        try:
+            payload = json.loads(r["payload"] or "{}")
+        except ValueError:
+            payload = {}
+        return {"id": r["id"], "role": r["role"], "kind": r["kind"], "text": r["text"],
+                "payload": payload, "created_at": r["created_at"]}
+
+    def add_chat_message(self, role: str, kind: str, text: str, payload: Optional[dict] = None) -> dict:
+        ts = now_iso()
+        p_str = json.dumps(payload or {}, ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO chat_messages(role, kind, text, payload, created_at) VALUES (?, ?, ?, ?, ?)",
+                (role, kind, text, p_str, ts))
+            self._conn.commit()
+            mid = cur.lastrowid
+        return {"id": mid, "role": role, "kind": kind, "text": text, "payload": payload or {}, "created_at": ts}
+
+    def update_chat_message(self, mid: int, payload: dict, text: Optional[str] = None) -> Optional[dict]:
+        p_str = json.dumps(payload, ensure_ascii=False)
+        if text is None:
+            self._q("UPDATE chat_messages SET payload = ? WHERE id = ?", (p_str, mid))
+        else:
+            self._q("UPDATE chat_messages SET payload = ?, text = ? WHERE id = ?", (p_str, text, mid))
+        return self.chat_message(mid)
+
+    def clear_chat(self) -> None:
+        self._q("DELETE FROM chat_messages")
 
 
 def _invite_row(row: sqlite3.Row) -> dict:

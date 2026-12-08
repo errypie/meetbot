@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import assistant as assistant_mod
 from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
 from .exchange import CalendarError
 from .llm import BACKENDS, LLMError
@@ -383,6 +384,33 @@ class Handler(BaseHTTPRequestHandler):
     def assistant_parse(self):
         b = self.body()
         self._json(self.worker.parse_command_llm(str(b.get("text") or ""), b.get("known_people") or ()))
+
+    @route("GET", "/api/assistant/feed")
+    def assistant_feed(self):
+        self._json(assistant_mod.build_feed(self.worker))
+
+    @route("POST", "/api/assistant/chat")
+    def assistant_chat(self):
+        b = self.body()
+        with self.worker.assistant_lock:
+            result = assistant_mod.handle_chat(self.worker, str(b.get("text") or ""))
+        self._json(result)
+
+    @route("POST", "/api/assistant/commit")
+    def assistant_commit(self):
+        b = self.body()
+        try:
+            mid = int(b["message_id"])
+            idx = int(b.get("slot_index") or 0)
+        except (KeyError, TypeError, ValueError):
+            raise ApiError(400, "message_id — число", "invalid_request")
+        self._json(assistant_mod.commit_draft(self.worker, mid, idx))
+
+    @route("DELETE", "/api/assistant/chat")
+    def assistant_clear(self):
+        with self.worker.assistant_lock:
+            self.worker.db.clear_chat()
+        self._json(assistant_mod.build_feed(self.worker))
 
     @route("POST", "/api/poll")
     def poll(self):

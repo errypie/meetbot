@@ -217,6 +217,42 @@ class Api(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             self.assertIn("План релиза", resp.read().decode("utf-8"))
 
+    def test_assistant_feed_chat_and_commit(self):
+        st, feed, _ = self.call("GET", "/api/assistant/feed")
+        self.assertEqual(st, 200, feed)
+        self.assertIn("briefing", feed)
+        self.assertIn("week_stats", feed)
+        # создание черновика встречи через чат
+        st_c, chat, _ = self.call("POST", "/api/assistant/chat", {
+            "text": "Поставь 30 минут с Петровой на следующей неделе после обеда обсудить архитектуру интеграции"
+        })
+        self.assertEqual(st_c, 200, chat)
+        self.assertEqual(chat["reply"]["kind"], "draft")
+        self.assertTrue(chat["reply"]["payload"]["slots"])
+        invalid, _, _ = self.call("POST", "/api/assistant/commit", {
+            "message_id": chat["reply"]["id"], "slot_index": 99
+        })
+        self.assertEqual(invalid, 400)
+        # подтверждение черновика -> создаёт встречу, затем удаляем её, чтобы не мешать другим тестам
+        st_m, committed, _ = self.call("POST", "/api/assistant/commit", {
+            "message_id": chat["reply"]["id"], "slot_index": 0
+        })
+        self.assertEqual(st_m, 200, committed)
+        self.assertTrue(committed["message"]["payload"]["committed"])
+        repeated, same, _ = self.call("POST", "/api/assistant/commit", {
+            "message_id": chat["reply"]["id"], "slot_index": 0
+        })
+        self.assertEqual(repeated, 200, same)
+        self.assertNotIn("event", same)
+        self.call("DELETE", "/api/event?id=" + urllib.request.quote(committed["event"]["id"]))
+        # вопрос по свободным окнам и аудит
+        st_q, q_res, _ = self.call("POST", "/api/assistant/chat", {"text": "Свободные окна завтра"})
+        self.assertEqual(st_q, 200, q_res)
+        self.assertEqual(q_res["reply"]["kind"], "text")
+        st_a, a_res, _ = self.call("POST", "/api/assistant/chat", {"text": "Аудит нагрузки недели"})
+        self.assertEqual(st_a, 200, a_res)
+        self.assertEqual(a_res["reply"]["kind"], "audit")
+
     def test_working_hours_from_outlook(self):
         me = self.call("GET", "/api/me")[1]["working_hours"]
         self.assertEqual((me["source"], me["start"], me["end"], me["days"]), ("outlook", "09:00", "18:00", [0, 1, 2, 3, 4]))

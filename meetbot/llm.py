@@ -59,19 +59,19 @@ class LLMClient:
         except ValueError:
             raise LLMError("Ответ не JSON: {}".format(raw[:200])) from None
 
-    def complete(self, prompt: str, system: str = "") -> str:
+    def complete(self, prompt: str, system: str = "", *, timeout: Optional[float] = None) -> str:
         """Текст ответа модели на один запрос."""
         if self.backend == "proxy":
             messages = ([{"role": "system", "content": system}] if system else []) + \
                        [{"role": "user", "content": prompt}]
             body = {"model": self.model or "default", "messages": messages, "stream": False}
-            data = self._call("POST", self.proxy_url + "/chat/completions", body)
+            data = self._call("POST", self.proxy_url + "/chat/completions", body, timeout=timeout)
             try:
                 return data["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError):
                 raise LLMError("В ответе модели нет choices[0].message.content")
         text = "{}\n\n{}".format(system, prompt) if system else prompt
-        data = self._call("POST", self.serve_url + "/api/chat", {"prompt": text})
+        data = self._call("POST", self.serve_url + "/api/chat", {"prompt": text}, timeout=timeout)
         return data.get("response") or ""
 
     def check(self) -> dict:

@@ -18,16 +18,18 @@ const blank = (n: number): Category => ({
 const list = (v: string) => v.split(',').map(x => x.trim()).filter(Boolean)
 
 /** Категории встреч: как определять и что делать с приглашением — как категории и промпты в mail-tools. */
-export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }: {
+export function CategoriesPanel({ autoReply, onClose, onSaved, onError, onDirty }: {
   autoReply: boolean
   onClose: () => void
   onSaved: () => void
   onError: (e: unknown) => void
-  toast: (t: string, sub?: string) => void
+  onDirty: () => void
 }) {
   const [cats, setCats] = useState<Category[]>()
   const [sel, setSel] = useState(0)
   const [dirty, setDirty] = useState(false)
+  const [result, setResult] = useState('')
+  const markDirty = () => { setDirty(true); onDirty() }
   const [busy, setBusy] = useState(false)
   // поля-списки редактируются строкой, иначе запятую не напечатать
   const [raw, setRaw] = useState<Record<string, string>>({})
@@ -36,12 +38,12 @@ export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }:
 
   if (!cats) return <Panel title="Категории встреч" size="wide" onClose={onClose}><Loading /><Skeleton lines={6} /></Panel>
   const c = cats[sel]
-  const set = (patch: Partial<Category>) => { setCats(cats.map((x, i) => i === sel ? { ...x, ...patch } : x)); setDirty(true) }
+  const set = (patch: Partial<Category>) => { setCats(cats.map((x, i) => i === sel ? { ...x, ...patch } : x)); markDirty() }
   const move = (d: number) => {
     const j = sel + d
     if (j < 0 || j >= cats.length) return
     const next = [...cats];[next[sel], next[j]] = [next[j], next[sel]]
-    setCats(next); setSel(j); setDirty(true)
+    setCats(next); setSel(j); markDirty()
   }
   const save = async (retriage: boolean) => {
     setBusy(true)
@@ -50,8 +52,8 @@ export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }:
       setCats(r.categories); setDirty(false); setRaw({})
       if (retriage) {
         const t = await api.triage()
-        toast(`Категории сохранены, приглашений разобрано: ${t.updated}`, t.sent ? `Автоматически отправлено ответов: ${t.sent}` : undefined)
-      } else toast('Категории сохранены')
+        setResult(`Разобрано приглашений: ${t.updated}. Отправлено ответов: ${t.sent}.`)
+      } else setResult('✓ Категории сохранены')
       onSaved()
     } catch (e) { onError(e) } finally { setBusy(false) }
   }
@@ -65,7 +67,7 @@ export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }:
   )
   const foot = (
     <div className="row">
-      <span className="note">{dirty ? 'Есть несохранённые изменения' : 'Правила проверяются сверху вниз: первая подходящая категория'}</span>
+      <span className="note" role="status">{dirty ? 'Есть несохранённые изменения' : result || 'Правила проверяются сверху вниз: первая подходящая категория'}</span>
       <button className="btn" disabled={busy} onClick={() => save(false)}>Сохранить</button>
       <button className="btn primary" disabled={busy} onClick={() => save(true)}
         title="Сохранить и заново разобрать приглашения без ответа">Сохранить и переразобрать</button>
@@ -81,7 +83,7 @@ export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }:
               <span>{x.name}<small>{x.mode === 'auto' ? 'отвечает сам' : x.when_free || x.when_busy ? 'предлагает ответ' : 'только цвет'}</small></span>
             </button>
           ))}
-          <button className="add" onClick={() => { setCats([...cats, blank(cats.length + 1)]); setSel(cats.length); setDirty(true) }}>+ Категория</button>
+          <button className="add" onClick={() => { setCats([...cats, blank(cats.length + 1)]); setSel(cats.length); markDirty() }}>+ Категория</button>
         </nav>
         {c ? (
           <div className="cat-form">
@@ -93,7 +95,7 @@ export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }:
               </div>
               <button className="icon-btn" title="Выше" onClick={() => move(-1)}>↑</button>
               <button className="icon-btn" title="Ниже" onClick={() => move(1)}>↓</button>
-              <button className="btn danger" onClick={() => { setCats(cats.filter((_, i) => i !== sel)); setSel(Math.max(0, sel - 1)); setDirty(true) }}>Удалить</button>
+              <button className="btn danger" onClick={() => { setCats(cats.filter((_, i) => i !== sel)); setSel(Math.max(0, sel - 1)); markDirty() }}>Удалить</button>
             </div>
 
             <h4>Как определять</h4>

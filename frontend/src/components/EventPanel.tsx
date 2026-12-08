@@ -5,7 +5,7 @@ import { DocFrame } from './DocFrame'
 import { JoinLink } from './JoinLink'
 import { BellIco, CheckIco, ClockIco, LockIco, PaperclipIco, PinIco, Spark, TagIco } from './icons'
 import { Panel } from './Panel'
-import { ReplyModal } from './ReplyModal'
+import { ReplyForm } from './ReplyForm'
 import { Loading, Skeleton } from './Loader'
 import { Avatar, PeopleBlock, RESP_TEXT } from './People'
 
@@ -114,6 +114,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
       .catch(onError).finally(() => setBusy(false))
   }
 
+  const [replyError, setReplyError] = useState('')
   const answer = (a: Answer, sendReply = true, slot?: { start: string; end: string } | null, msgOverride?: string) => {
     if (!ev) return
     setBusy(true)
@@ -121,7 +122,8 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
     const p = invite && invite.status !== 'done' && scope === 'occurrence'
       ? onRespond(invite, a, sendReply ? msg : undefined, sendReply ? slot ?? undefined : undefined, sendReply)
       : onRespondEvent(eventId, ev.subject, a, sendReply ? msg : undefined, sendReply, scope)
-    p.finally(() => setBusy(false))
+    setReplyError('')
+    p.catch(e => setReplyError(e.message || String(e))).finally(() => setBusy(false))
   }
 
   if (!ev) {
@@ -166,8 +168,16 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
         </button>
       </div>
     </>
+  ) : canAnswer && showComment ? (
+    <>
+      {replyError && <p className="reply-error" role="alert">{replyError}</p>}
+      <ReplyForm organizer={ev.organizer_name || ev.organizer || 'Организатор'} message={comment}
+        onChange={setComment} busy={busy} onClose={() => setShowComment(false)}
+        onSend={(a, msg) => answer(a, true, undefined, msg)} />
+    </>
   ) : canAnswer ? (
     <div className="row wrap">
+      {replyError && <p className="reply-error" role="alert">{replyError}</p>}
       {scopeSwitch}
       <button className="btn" style={{ marginRight: 'auto' }} disabled={busy} onClick={() => setShowComment(true)}>
         Написать ответ
@@ -284,17 +294,6 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
             {d ? <PeopleBlock required={d.required} optional={d.optional} rooms={d.rooms} organizer={organizer} />
               : <div><Loading kind="event" inline /><Skeleton lines={4} /></div>}
           </div>
-          {showComment && (
-            <ReplyModal
-              subject={ev.subject}
-              organizer={ev.organizer_name || ev.organizer || 'Организатор'}
-              initialMessage={comment}
-              defaultFocus={dec?.answer ?? 'accept'}
-              busy={busy}
-              onClose={() => setShowComment(false)}
-              onSend={(a, msg) => { setComment(msg); setShowComment(false); answer(a, true, undefined, msg) }}
-            />
-          )}
         </>
       )}
     </Panel>

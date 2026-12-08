@@ -236,6 +236,39 @@ export interface SlotsResult {
   attendees: { email: string; ok: boolean; error: string | null; busy_count: number; working_hours?: WorkingHours | null }[]
 }
 
+export interface AssistantDraft {
+  subject: string
+  duration: number
+  slots: (Slot & { room_name?: string })[]
+  attendees: (Person & { tz?: string })[]
+  online: boolean
+  committed: boolean
+  event_id?: string | null
+  committed_slot?: Slot
+}
+export interface WeekStats {
+  meetings_count: number
+  total_hours: number
+  focus_hours: number
+  load_pct: number
+  by_day: { day: string; hours: number }[]
+}
+export type AssistantMessage = { id: number; role: 'user' | 'assistant'; text: string } & (
+  { kind: 'text'; payload: object } |
+  { kind: 'draft'; payload: AssistantDraft } |
+  { kind: 'audit'; payload: WeekStats } |
+  { kind: 'invite'; payload: { invite_id: number } }
+)
+export interface AssistantFeed {
+  briefing: { text: string; date_label: string; meetings: number; conflicts: number; free_window: (Slot & { label: string }) | null }
+  messages: AssistantMessage[]
+  invites: Record<number, Invite & { summary?: string; suggested_slot?: Slot }>
+  open_count: number
+  agenda: ((Slot & { kind: 'event'; event: CalEvent }) | (Slot & { kind: 'free' }))[]
+  auto_actions: Invite[]
+  week_stats: WeekStats
+}
+
 export class ApiError extends Error {
   code: string
   hint?: string
@@ -301,6 +334,12 @@ export const api = {
   respond: (id: number, p: { answer: Answer; message?: string; proposed_start?: string; proposed_end?: string; send?: boolean }) =>
     req<Invite>('POST', `/api/invites/${id}/respond`, p),
   createMeeting: (m: NewMeeting) => req<CalEvent>('POST', '/api/meetings', m),
+  assistantFeed: () => req<AssistantFeed>('GET', '/api/assistant/feed'),
+  assistantChat: (text: string) =>
+    req<{ user: AssistantMessage; reply: AssistantMessage }>('POST', '/api/assistant/chat', { text }),
+  assistantCommit: (message_id: number, slot_index: number) =>
+    req<{ message: AssistantMessage; event?: CalEvent }>('POST', '/api/assistant/commit', { message_id, slot_index }),
+  assistantClear: () => req<AssistantFeed>('DELETE', '/api/assistant/chat'),
   parseCommandLLM: (text: string, known_people: Person[]) =>
     req<ParsedLLM>('POST', '/api/assistant/parse', { text, known_people }),
   poll: () => req<{ added: number; error: string | null }>('POST', '/api/poll'),

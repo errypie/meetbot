@@ -162,11 +162,6 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
   }, [slotDay?.getTime(), people]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (slot && !useManual) setRoom(roomFor[slot.start] ?? '') }, [slot?.start, roomFor, useManual]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    addEventListener('keydown', esc)
-    return () => removeEventListener('keydown', esc)
-  }, [onClose])
 
   const run = async () => {
     const q = parseCommand(text, directory, now)
@@ -298,7 +293,7 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
           <input ref={inputRef} autoFocus={!preset.manualSlot} value={text} onChange={e => setText(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') run() }}
             placeholder={reply ? `Другое время для «${reply.invite.subject}»: «завтра», «на следующей неделе»`
-              : 'Найди 60 минут с Петровой и Волковой на этой неделе (или поставьте время вручную ниже)'} />
+              : 'Найди час с Петровой завтра'} />
           {parsingLLM ? <Dots size={5} count={3} /> : <span className="kbd">⌘K</span>}
           <button className="kbd" onClick={run} title="Разобрать запрос">↵</button>
         </label>

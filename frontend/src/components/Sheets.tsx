@@ -4,34 +4,37 @@ import { WD_SHORT } from '../time'
 import { Panel } from './Panel'
 import { Loading, Skeleton } from './Loader'
 
-export function SettingsSheet({ health, density, onDensity, onClose, onSaved, onError, toast, onCategories }: {
+export function SettingsSheet({ health, density, onDensity, onClose, onSaved, onError, onCategories }: {
   health: Health | null
   density: 'normal' | 'compact'
   onDensity: (d: 'normal' | 'compact') => void
-  onClose: () => void; onSaved: (s: Settings) => void; onError: (e: unknown) => void; toast: (t: string) => void
+  onClose: () => void; onSaved: (s: Settings) => void; onError: (e: unknown) => void
   onCategories: () => void
 }) {
   const [s, setS] = useState<Settings>()
   const [key, setKey] = useState('')
+  const [result, setResult] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { api.settings().then(setS).catch(onError) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   if (!s) return <Panel title="Настройки" onClose={onClose}><Loading /><Skeleton lines={6} /></Panel>
-  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v })
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => { setResult(''); setS({ ...s, [k]: v }) }
   const save = async () => {
+    setResult('')
     setBusy(true)
     try {
       const { llm_api_key_set: _a, llm_backends: _b, ...rest } = s
       const saved = await api.saveSettings(key ? { ...rest, llm_api_key: key } : rest)
-      onSaved(saved); toast('Настройки сохранены')
+      setS(saved); setKey(''); onSaved(saved); setResult('✓ Настройки сохранены')
     } catch (e) { onError(e) } finally { setBusy(false) }
   }
   const test = async (what: 'exchange' | 'llm') => {
+    setResult('')
     setBusy(true)
     try {
-      if (what === 'exchange') toast((await api.testExchange()).message || 'Exchange: подключено')
+      if (what === 'exchange') setResult((await api.testExchange()).message || 'Exchange: подключено')
       else {
         const r = await api.llmCheck()
-        toast(r.ready ? `Модель готова (${r.backend}, ${r.latency_ms} мс)` : `${r.error ?? 'Не готова'}${r.hint ? ` — ${r.hint}` : ''}`)
+        setResult(r.ready ? `Модель готова (${r.backend}, ${r.latency_ms} мс)` : `${r.error ?? 'Не готова'}${r.hint ? ` — ${r.hint}` : ''}`)
       }
     } catch (e) { onError(e) } finally { setBusy(false) }
   }
@@ -46,7 +49,7 @@ export function SettingsSheet({ health, density, onDensity, onClose, onSaved, on
     <div className="row">
       <button className="btn ghost" disabled={busy} onClick={() => test('exchange')}>Проверить Exchange</button>
       <button className="btn ghost" disabled={busy} onClick={() => test('llm')}>Проверить модель</button>
-      <span className="note" />
+      <span className="note" role="status">{result}</span>
       <button className="btn primary" disabled={busy} onClick={save}>Сохранить</button>
     </div>
   )
@@ -116,7 +119,7 @@ export function SettingsSheet({ health, density, onDensity, onClose, onSaved, on
           {field('Модель', 'llm_model', 'Пусто — модель по умолчанию')}
           {s.llm_backend === 'proxy' && (
             <div className="field full"><label>Ключ giga-proxy</label>
-              <input type="password" value={key} onChange={e => setKey(e.target.value)} placeholder={s.llm_api_key_set ? 'задан — оставьте пустым, чтобы не менять' : 'если прокси запущен с --api-key'} />
+              <input type="password" value={key} onChange={e => { setResult(''); setKey(e.target.value) }} placeholder={s.llm_api_key_set ? 'задан — оставьте пустым, чтобы не менять' : 'если прокси запущен с --api-key'} />
             </div>
           )}
         </div>

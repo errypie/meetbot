@@ -47,10 +47,6 @@ button:disabled { cursor: default; opacity: .5 }
 .app { height: 100%; display: flex; flex-direction: column; background: var(--lowest); min-width: 0 }
 
 /* шапка */
-header.top { height: 56px; flex: none; padding: 0 16px; display: flex; align-items: center; gap: 16px;
-  border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, .85); backdrop-filter: blur(20px) }
-.nav { display: flex; align-items: center; gap: 10px }
-.nav > div { display: flex }
 .btn { padding: 6px 12px; border-radius: 8px; background: var(--low); border: 1px solid rgba(193, 198, 215, .5); font-weight: 500; white-space: nowrap }
 .btn:hover:not(:disabled) { background: var(--cont) }
 .btn.primary { background: var(--primary-c); color: #fff; border-color: transparent }
@@ -71,25 +67,13 @@ h1.period { font-size: 17px; font-weight: 600; letter-spacing: -.01em; white-spa
 .ask input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 14px }
 .ask.big input { font-size: 16px }
 .ask input::placeholder { color: var(--outline) }
-.ask .ph { flex: 1; color: var(--outline); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left }
 .kbd { font-size: 11px; font-weight: 600; color: var(--on-var); background: var(--lowest); border: 1px solid var(--ov);
   border-bottom-width: 2px; border-radius: 6px; padding: 2px 6px; flex: none }
-.right { display: flex; align-items: center; gap: 12px }
-.status { display: flex; gap: 12px; padding-left: 10px; border-left: 1px solid var(--line); font-size: 11px; font-weight: 600; color: var(--on-var) }
-.status span { display: flex; align-items: center; gap: 6px; cursor: default; white-space: nowrap }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--outline) }
 .dot.ok { background: var(--green) } .dot.warn { background: #ff9f0a } .dot.err { background: #ff3b30 }
 .gear { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--on-var) }
 .gear:hover { background: var(--cont) }
 
-/* полоса сводки */
-.summary { min-height: 44px; flex: none; background: #f2f7ff; border-bottom: 1px solid rgba(0, 112, 235, .12);
-  display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; color: var(--on-pf) }
-.summary .text { flex: 1 }
-.summary b { font-weight: 600 }
-.summary .sep { color: var(--outline); margin: 0 6px }
-.summary .warn { color: var(--on-err-c) }
-.summary.error { background: #fff4f2; color: var(--on-err-c); border-color: rgba(186, 26, 26, .15) }
 .link { color: var(--primary-c); font-weight: 500; padding: 4px 8px; border-radius: 6px; white-space: nowrap }
 .link:hover { background: rgba(0, 112, 235, .08) }
 .link.muted { color: var(--on-var) }
@@ -373,11 +357,6 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .days-pick button.on { background: var(--primary-c); color: #fff; border-color: transparent }
 
 /* уведомления */
-.toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 80 }
-.toast { background: rgba(30, 30, 34, .92); color: #fff; padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); max-width: 560px }
-.toast.err { background: rgba(147, 0, 10, .95) }
-.toast small { display: block; opacity: .8; margin-top: 2px }
-
 .reply { display: flex; flex-direction: column; gap: 8px }
 .reply textarea, .field textarea { width: 100%; border-radius: 8px; border: 1px solid var(--ov); padding: 8px 10px; font: inherit; resize: vertical; outline: none }
 .reply textarea:focus, .field textarea:focus { border-color: var(--primary-c) }
@@ -455,22 +434,10 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .ev.mini .also ~ .join.icon { margin-left: 4px }
 
 /* новые элементы Outlook-функционала: поиск, напоминания, вложения, drag&drop, адаптив */
-.search-box { position: relative; flex: 1; min-width: 180px; max-width: 560px; margin: 0 auto; height: 40px; border-radius: 10px;
-  background: var(--lowest); border: 2px solid var(--primary-c); display: flex; align-items: center; padding: 0 6px 0 12px; gap: 6px;
-  box-shadow: 0 0 0 4px rgba(0, 112, 235, .12) }
-.search-box input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font-size: 14px }
-.search-results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40; background: #fff;
-  border: 1px solid var(--ov); border-radius: 10px; box-shadow: 0 16px 40px rgba(0, 0, 0, .14); max-height: 360px; overflow-y: auto; padding: 6px }
 .sr-row { width: 100%; text-align: left; padding: 8px 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 2px }
 .sr-row:hover { background: var(--low) }
 .sr-row b { font-weight: 600 }
 .sr-row small { color: var(--on-var); font-size: 12px }
-.sr-empty { padding: 14px; text-align: center; color: var(--outline) }
-
-.reminder-bar { min-height: 40px; flex: none; background: #fff8e6; border-bottom: 1px solid rgba(172, 99, 0, .2);
-  display: flex; align-items: center; gap: 12px; padding: 4px 16px 4px 20px; color: #5c3400; font-size: 13px }
-.reminder-bar > span { flex: 1 }
-
 .ep-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
 .att-list { margin-top: 4px }
 .att-list h4 { font-size: 11px; font-weight: 600; color: var(--outline); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .02em }
@@ -492,7 +459,6 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 @media (max-width: 1180px) {
   aside.side { width: 200px; padding: 12px }
   aside.insp { width: 290px; padding: 12px }
-  .status { display: none }
   h1.period { min-width: 0; font-size: 15px }
 }
 @media (max-width: 860px) {
@@ -546,10 +512,8 @@ input[type="checkbox"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba
 .col .off-band { position: absolute; left: 0; right: 0; background: rgba(113, 119, 134, .06); pointer-events: none }
 
 /* 7. Перетаскиваемые разделители колонок (splitters) и жёсткая фиксация карточек приглашений без горизонтального скролла */
-header.top { height: auto; min-height: 56px; padding: 8px 14px; flex-wrap: wrap; gap: 8px 12px }
 h1.period { min-width: 0; font-size: clamp(14px, 1.25vw, 17px) }
 .ask { flex: 1 1 200px; max-width: none; margin: 0 }
-.search-box { flex: 1 1 200px; max-width: none; margin: 0 }
 
 .work { position: relative; width: 100%; overflow: hidden }
 aside.side { width: var(--side-w, 236px); min-width: 170px; max-width: 460px; overflow-x: hidden; border-right: 0 }
@@ -601,7 +565,6 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
 
 @media (max-width: 1120px) {
   .panel:not(.solo):not(.max) .ep-grid { grid-template-columns: 1fr }
-  .panel.wide:not(.solo):not(.max) { width: min(760px, 100vw) }
   .cats { grid-template-columns: 1fr }
   .cat-list { border-right: 0; border-bottom: 1px solid var(--line); padding-right: 0; padding-bottom: 10px; flex-direction: row; flex-wrap: wrap }
 }
@@ -622,33 +585,5 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
 }
 .panel-resizer:hover, .panel-resizer.active { background: var(--primary-c) }
 
-/* Попап ответа организатору (как в mail-tools) */
-.modal-backdrop {
-  position: fixed; inset: 0; z-index: 95; background: rgba(15, 20, 32, .38); backdrop-filter: blur(3px);
-  display: grid; place-items: center; padding: 16px; animation: fade-in .12s ease-out;
-}
-.modal-card {
-  width: min(560px, 100%); background: #fff; border-radius: 14px; border: 1px solid var(--line);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, .22), 0 4px 12px rgba(0, 0, 0, .08);
-  display: flex; flex-direction: column; overflow: hidden; cursor: default;
-}
-.modal-head {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 16px 16px 12px 20px; border-bottom: 1px solid var(--line);
-}
-.modal-head h3 { font-size: 16px; font-weight: 600; margin-bottom: 2px }
-.modal-head small { display: block; font-size: 12.5px; color: var(--on-var) }
-.modal-head .icon-btn { font-size: 19px; line-height: 1 }
-.modal-body { padding: 16px 20px }
-.modal-body textarea {
-  width: 100%; min-height: 120px; border-radius: 10px; border: 1px solid var(--ov);
-  padding: 10px 12px; font: inherit; line-height: 1.45; resize: vertical; outline: none; background: var(--lowest);
-}
-.modal-body textarea:focus { border-color: var(--primary-c); box-shadow: 0 0 0 3px rgba(0, 112, 235, .14) }
-.modal-foot {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface);
-}
-.modal-foot .note { margin-right: auto }
 .btn.danger-fill { background: #d70015; color: #fff; border-color: transparent }
 .btn.danger-fill:hover:not(:disabled) { background: #b00012 }

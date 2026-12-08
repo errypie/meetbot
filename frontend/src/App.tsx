@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api, isBank, type Answer, type CalEvent, type EventDetail, type Health, type Invite, type RoomList, type Me, type Settings } from './api'
 import { buildDirectory, daySummary } from './assistant'
+import { AssistantPage } from './components/AssistantPage'
+import { Panel } from './components/Panel'
 import { MonthGrid, monthRange } from './components/MonthGrid'
 import { PlanSheet, type Draft, type PlanPreset } from './components/PlanSheet'
 import { SettingsSheet } from './components/Sheets'
@@ -14,7 +16,9 @@ import { BellIco, Gear, SearchIco, Spark } from './components/icons'
 import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, startOfDay, startOfWeek } from './time'
 
 type View = 'day' | 'workweek' | 'week' | 'month'
-interface Toast { id: number; text: string; sub?: string; err?: boolean }
+const views: [View, string][] = [['day', 'День'], ['workweek', '5 дней'], ['week', '7 дней'], ['month', 'Месяц']]
+const inAssistant = () => new URLSearchParams(location.search).has('assistant')
+const errorText = (e: unknown) => e instanceof ApiError && e.hint ? e.message + ' · ' + e.hint : e instanceof Error ? e.message : String(e)
 
 const SOLO_EVENT = new URLSearchParams(location.search).get('event')  // встреча в отдельном окне
 const SOLO_OWNER = new URLSearchParams(location.search).get('owner')  // …из календаря коллеги
@@ -39,12 +43,37 @@ export default function App() {
   const [colleagues, setColleagues] = useState<Colleague[]>(() => load('meetbot.colleagues', []))
   const [shared, setShared] = useState<Record<string, CalEvent[]>>({})
   const [bankLayer, setBankLayer] = useState(() => load('meetbot.bank', true))
-  const [summaryHidden, setSummaryHidden] = useState(false)
+  const [assistant, setAssistant] = useState(inAssistant)
+  const [visited, setVisited] = useState(inAssistant)
+  const [width, setWidth] = useState(window.innerWidth)
+  const [left, setLeft] = useState<boolean | null>(null)
+  const [right, setRight] = useState<boolean | null>(null)
+  const [sync, setSync] = useState('')
+  const dirty = useRef(false)
+  const navigate = useCallback((next: boolean) => {
+    if (next !== inAssistant()) history.pushState(null, '', next ? '/?assistant' : '/')
+    if (next) setVisited(true)
+    setAssistant(next)
+  }, [])
+  useEffect(() => {
+    const back = () => navigate(inAssistant())
+    const resize = () => {
+      setWidth(window.innerWidth)
+    }
+    addEventListener('popstate', back)
+    addEventListener('resize', resize)
+    return () => {
+      removeEventListener('popstate', back)
+      removeEventListener('resize', resize)
+    }
+  }, [navigate])
   const [plan, setPlan] = useState<PlanPreset | null>(null)
   const [opened, setOpened] = useState<{ id: string; preview?: CalEvent } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [catsOpen, setCatsOpen] = useState(false)
-  const [toasts, setToasts] = useState<Toast[]>([])
+  const layout = width < 760 ? 'mobile' : width < 1000 ? 'small' : width < 1320 ? 'medium' : 'large'
+  useEffect(() => { setLeft(null); setRight(null) }, [layout])
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
   const [density, setDensity] = useState<'normal' | 'compact'>(() => load('meetbot.density', 'normal'))
   const [sideW, setSideW] = useState<number>(() => load('meetbot.sideW', 236))
   const [inspW, setInspW] = useState<number>(() => load('meetbot.inspW', 348))
@@ -84,6 +113,7 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQ, setSearchQ] = useState('')
   const [searchRes, setSearchRes] = useState<CalEvent[]>([])
+  const [searchError, setSearchError] = useState('')
   const [searchBusy, setSearchBusy] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -91,25 +121,33 @@ export default function App() {
   const [reminderEv, setReminderEv] = useState<CalEvent | null>(null)
   const notified = useRef<Set<string>>(new Set())
 
-  const toast = useCallback((text: string, sub?: string, err = false) => {
-    const id = Date.now() + Math.random()
-    setToasts(t => [...t, { id, text, sub, err }])
-    setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), err ? 7000 : 4500)
+  const report = useCallback((text: string, sub?: string) => {
+    setNotice({ text: [text, sub].filter(Boolean).join(' · '), error: false })
   }, [])
-  const onError = useCallback((e: unknown) => {
-    if (e instanceof ApiError) toast(e.message, e.hint, true)
-    else toast(String(e), undefined, true)
-  }, [toast])
-
-  // справа одна панель: новая закрывает предыдущую
-  const show = useCallback((what: 'plan' | 'event' | 'settings' | 'categories') => {
-    if (what !== 'plan') setPlan(null)
-    if (what !== 'event') setOpened(null)
-    if (what !== 'settings') setSettingsOpen(false)
-    if (what !== 'categories') setCatsOpen(false)
-  }, [])
-  const openPlan = useCallback((p: PlanPreset) => { show('plan'); setPlan(p) }, [show])
-  const openEvent = useCallback((id: string, preview?: CalEvent) => { show('event'); setOpened({ id, preview }) }, [show])
+  useEffect(() => {
+    if (!notice || notice.error) return
+    const timer = setTimeout(() => setNotice(null), 3500)
+    return () => clearTimeout(timer)
+  }, [notice])
+  const onError = useCallback((e: unknown) => setNotice({ text: errorText(e), error: true }), [])
+  const show = useCallback((what: 'plan' | 'event' | 'settings' | 'categories' | 'search' | 'none') => {
+    if (dirty.current && !window.confirm('Закрыть панель и потерять несохранённые изменения?')) return false
+    dirty.current = false
+    setNotice(null)
+    if (!SOLO_EVENT) navigate(false)
+    setPlan(null)
+    if (!SOLO_EVENT) setOpened(null)
+    setSettingsOpen(what === 'settings')
+    setCatsOpen(what === 'categories')
+    setSearchOpen(what === 'search')
+    return true
+  }, [navigate])
+  const openPlan = useCallback((p: PlanPreset) => { if (show('plan')) setPlan(p) }, [show])
+  const openEvent = useCallback((id: string, preview?: CalEvent) => { if (show('event')) setOpened({ id, preview }) }, [show])
+  const closePanel = () => { show('none') }
+  const feedback = notice && <div className={'feedback' + (notice.error ? ' failed' : '')} role={notice.error ? 'alert' : 'status'}>
+    <span>{notice.text}</span><button aria-label="Скрыть сообщение" onClick={() => setNotice(null)}>×</button>
+  </div>
 
   useEffect(() => localStorage.setItem('meetbot.view', JSON.stringify(view)), [view])
   useEffect(() => localStorage.setItem('meetbot.colleagues',
@@ -149,35 +187,46 @@ export default function App() {
   useEffect(() => { loadHealth(); const t = setInterval(loadHealth, 15_000); return () => clearInterval(t) }, [loadHealth])
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 30_000); return () => clearInterval(t) }, [])
 
-  // проверка напоминаний о скорых встречах
+  // При просмотре другой недели сводка и напоминания всё равно относятся к сегодняшнему дню.
+  const todayKey = startOfDay(now).getTime()
+  const coversToday = rangeStart.getTime() <= todayKey && rangeEnd.getTime() > todayKey
+  const [separateToday, setSeparateToday] = useState<CalEvent[] | null>(null)
   useEffect(() => {
-    const t = now.getTime()
-    for (const e of events) {
-      if (e.cancelled || e.all_day || !e.id) continue
-      const rem = e.reminder === null || e.reminder === undefined ? null : e.reminder
-      if (rem === null) continue
-      const s = Date.parse(e.start)
-      const key = `${e.id}:${e.start}`
-      if (s > t && s - t <= Math.max(rem, 1) * MIN && !notified.current.has(key)) {
-        notified.current.add(key)
-        setReminderEv(e)
-        if (typeof Notification === 'function' && Notification.permission === 'granted') {
-          new Notification(e.subject || 'Скоро встреча', { body: `Начало в ${hhmm(new Date(e.start))}${e.location ? ` · ${e.location}` : ''}` })
-        }
-        break
-      }
+    if (coversToday) return
+    let active = true
+    const day = new Date(todayKey)
+    const update = () => api.events(day, addDays(day, 1))
+      .then(r => { if (active) setSeparateToday(r.events) }).catch(() => { if (active) setSeparateToday(null) })
+    update()
+    const timer = setInterval(update, 60_000)
+    return () => { active = false; clearInterval(timer) }
+  }, [coversToday, todayKey])
+  const todayEvents = coversToday ? events : separateToday ?? []
+  useEffect(() => {
+    const upcoming = todayEvents.filter(e => !e.cancelled && !e.all_day && e.id && e.reminder != null &&
+      Date.parse(e.start) > now.getTime() && Date.parse(e.start) - now.getTime() <= Math.max(e.reminder, 1) * MIN)
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+    const next = upcoming[0]
+    if (!next) { setReminderEv(null); return }
+    const key = next.id + ':' + next.start
+    if (notified.current.has(key)) return
+    notified.current.add(key)
+    setReminderEv(next)
+    if (document.hidden && typeof Notification === 'function' && Notification.permission === 'granted') {
+      new Notification(next.subject || 'Скоро встреча', { body: 'Начало в ' + hhmm(new Date(next.start)), tag: key })
     }
-  }, [now, events])
+  }, [now, todayEvents])
 
   // поиск по календарю
   useEffect(() => {
+    setSearchError('')
     const q = searchQ.trim()
     if (q.length < 2) { setSearchRes([]); setSearchBusy(false); return }
     let stop = false
     setSearchBusy(true)
     const t = setTimeout(() => {
       api.searchEvents(q).then(r => { if (!stop) setSearchRes(r.events) })
-        .catch(() => { if (!stop) setSearchRes([]) })
+        .catch(e => { if (!stop) { setSearchRes([]); setSearchError(errorText(e)) } })
         .finally(() => { if (!stop) setSearchBusy(false) })
     }, 250)
     return () => { stop = true; clearTimeout(t) }
@@ -198,15 +247,22 @@ export default function App() {
   // ⌘K — планирование, ⌘F — поиск по календарю
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!plan) openPlan({ text: '' }) }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault(); setSearchOpen(true); setTimeout(() => searchRef.current?.focus(), 0)
+      if (SOLO_EVENT || !(e.metaKey || e.ctrlKey)) return
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (plan) navigate(false)
+        else openPlan({ text: '' })
       }
-      if (e.key === 'Escape' && searchOpen) { setSearchOpen(false); setSearchQ('') }
+      if (e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        if (!searchOpen || assistant) show('search')
+        searchRef.current?.focus()
+      }
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [plan, openPlan, searchOpen])
+  }, [plan, openPlan, searchOpen, assistant, navigate, show])
+
   useEffect(() => {
     if (!bus) return
     const on = () => { loadInvites(); loadEvents() }
@@ -221,7 +277,7 @@ export default function App() {
   const ws = parseHM(hoursSrc?.start ?? '09:00'), we = parseHM(hoursSrc?.end ?? '18:00')
   const hours: [number, number] = [0, 24]
   const today = startOfDay(now)
-  const sum = daySummary(events, invites, today, ws, we, now)
+  const sum = daySummary(todayEvents, invites, today, ws, we, now)
   const showSuggest = view !== 'month' && days.some(d => d.getTime() === today.getTime())
 
   const go = (dir: number) => setAnchor(a => view === 'month' ? new Date(a.getFullYear(), a.getMonth() + dir, 1)
@@ -230,31 +286,23 @@ export default function App() {
     ? periodTitle(new Date(anchor.getFullYear(), anchor.getMonth(), 1), new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0))
     : periodTitle(days[0], days[days.length - 1])
 
-  const ANSWER_TEXT: Record<Answer, string> = { accept: 'Принято', tentative: 'Отмечено «под вопросом»', decline: 'Отклонено' }
+  const changed = () => {
+    loadInvites()
+    loadEvents()
+    bus?.postMessage('changed')
+  }
   const respond = (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }, send = true) =>
     api.respond(inv.id, send
       ? { answer, message: message || undefined, proposed_start: slot?.start, proposed_end: slot?.end }
-      : { answer, send: false })
-      .then(() => {
-        toast(`${ANSWER_TEXT[answer]}: «${inv.subject}»`, !send ? 'Без ответа: организатор письма не получит'
-          : slot ? `Организатору предложено ${longDay(new Date(slot.start))}, ${range(new Date(slot.start), new Date(slot.end))}`
-          : `Ответ отправлен ${inv.organizer_name || inv.organizer || 'организатору'}`)
-        loadInvites(); loadEvents(); bus?.postMessage('changed')
-      })
-      .catch(onError)
+      : { answer, send: false }).then(changed)
 
-  const respondEvent = (eventId: string, subject: string, answer: Answer, message?: string, send = true, scope: 'occurrence' | 'series' = 'occurrence') =>
-    api.respondEvent({ id: eventId, answer, message: send ? message : undefined, send, scope })
-      .then(() => {
-        toast(`${ANSWER_TEXT[answer]}: «${subject}»`, !send ? 'Без ответа: организатор письма не получит' : undefined)
-        loadInvites(); loadEvents(); bus?.postMessage('changed')
-      })
-      .catch(onError)
+  const respondEvent = (eventId: string, _subject: string, answer: Answer, message?: string, send = true, scope: 'occurrence' | 'series' = 'occurrence') =>
+    api.respondEvent({ id: eventId, answer, message: send ? message : undefined, send, scope }).then(changed)
 
   const send = (d: Draft) => {
     if (plan?.reply) {
       const { invite, answer } = plan.reply
-      return respond(invite, answer, d.body, d.slot).then(() => setPlan(null))
+      return respond(invite, answer, d.body, d.slot).then(() => { dirty.current = false; setPlan(null) }).catch(onError)
     }
     const roomName = rooms.flatMap(l => l.rooms).find(r => r.email === d.room)?.name
     const loc = [d.location, roomName].filter(Boolean).join(' · ') || undefined
@@ -265,8 +313,8 @@ export default function App() {
         attendees: d.people.map(p => p.email), optional: d.optional.map(p => p.email),
         room: d.room || undefined, location: loc, online: d.online, body: d.body || undefined,
       }).then(ev => {
-        toast(`Перенесено: «${ev.subject}»`, `${longDay(new Date(ev.start))}, ${range(new Date(ev.start), new Date(ev.end))}`)
-        setPlan(null); loadEvents(); bus?.postMessage('changed')
+        report(`Перенесено: «${ev.subject}»`, `${longDay(new Date(ev.start))}, ${range(new Date(ev.start), new Date(ev.end))}`)
+        dirty.current = false; setPlan(null); loadEvents(); bus?.postMessage('changed')
       }).catch(onError)
     }
     return api.createMeeting({
@@ -277,8 +325,9 @@ export default function App() {
       reminder: d.reminder, categories: d.categories, recurrence: d.recurrence,
     }).then(ev => {
       const isPersonal = !d.people.length && !d.optional.length && !d.room
-      toast(isPersonal ? `Событие «${ev.subject}» создано` : `Приглашение «${ev.subject}» отправлено`,
+      report(isPersonal ? `Событие «${ev.subject}» создано` : `Приглашение «${ev.subject}» отправлено`,
         `${longDay(new Date(ev.start))}${d.all_day ? ', весь день' : `, ${range(new Date(ev.start), new Date(ev.end))}`}${isPersonal ? '' : ` · ${d.people.length + d.optional.length} участн.`}`)
+      dirty.current = false
       setPlan(null)
       if (startOfDay(new Date(ev.start)) < rangeStart || new Date(ev.start) >= rangeEnd) setAnchor(startOfDay(new Date(ev.start)))
       loadEvents(); bus?.postMessage('changed')
@@ -289,17 +338,16 @@ export default function App() {
     if (!e.id) return
     api.updateEvent({ id: e.id, start: start.toISOString(), end: end.toISOString() })
       .then(() => {
-        toast(`Время изменено: «${e.subject}»`, `${longDay(start)}, ${range(start, end)}`)
         loadEvents(); bus?.postMessage('changed')
       })
       .catch(onError)
-  }, [loadEvents, onError, toast])
+  }, [loadEvents, onError])
 
   const inviteFor = (calendarId: string) =>
     invites.find(i => i.kind === 'request' && i.calendar_id && i.calendar_id === calendarId)
   const hide = (inv: Invite) => api.setInviteStatus(inv.id, 'done').then(loadInvites).catch(onError)
   const removeCancelled = (inv: Invite) => api.removeCancelledInvite(inv.id)
-    .then(() => { toast(`Удалено из календаря: «${inv.subject}»`); loadInvites(); loadEvents() })
+    .then(() => { report(`Удалено из календаря: «${inv.subject}»`); loadInvites(); loadEvents() })
     .catch(onError)
   const propose = (inv: Invite, answer: 'tentative' | 'decline') => {
     const s = inv.start ? Date.parse(inv.start) : now.getTime()
@@ -322,12 +370,34 @@ export default function App() {
   }
   const refresh = () => api.poll().then(r => {
     loadInvites(); loadEvents()
-    toast(r.error ? `Почта недоступна: ${r.error}` : r.added ? `Новых приглашений: ${r.added}` : 'Новых приглашений нет', undefined, !!r.error)
+    if (r.error) onError(r.error)
+    else setSync('Проверено в ' + hhmm(new Date()))
   }).catch(onError)
 
+  const editing = !!(plan || opened || settingsOpen || catsOpen || searchOpen)
+  const mobile = width < 760
+  const inboxVisible = !editing && (right ?? width >= 1000)
+  const sideVisible = !editing && (left ?? width >= 1320)
+  const count = invites.filter(i => i.status !== 'done').length
+  const toggleInbox = () => {
+    if (editing && !show('none')) return
+    setRight(!inboxVisible)
+    if (width < 1320) setLeft(false)
+  }
+  const toggleSide = () => {
+    if (editing && !show('none')) return
+    setLeft(!sideVisible)
+    if (width < 1320) setRight(false)
+  }
+  const reminder = reminderEv && <div className="next-meeting">
+    <button className="next-title" onClick={() => reminderEv.id && openEvent(reminderEv.id, reminderEv)}>
+      <BellIco /> {hhmm(new Date(reminderEv.start))} · {reminderEv.subject}
+    </button>
+    {reminderEv.online && <JoinLink link={reminderEv.online} text={'Подключиться к ' + reminderEv.online.label} />}
+    <button aria-label="Скрыть напоминание" onClick={() => setReminderEv(null)}>×</button>
+  </div>
   const ex = health?.exchange
-  const exDot = !health ? 'err' : ex?.state === 'ok' ? 'ok' : ex?.state === 'connecting' ? 'warn' : 'err'
-  const llmDot = !health ? '' : health.llm.ready ? 'ok' : health.llm.reachable ? 'warn' : 'err'
+  const status = ex?.fake ? 'Тестовый календарь' : ex?.error || ex?.state || 'Проверка подключения'
 
   if (SOLO_EVENT) {
     return (
@@ -337,119 +407,76 @@ export default function App() {
           onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => window.close())}
           onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => window.close())}
           onReschedule={reschedule}
-          onChanged={m => { if (m) toast(m); bus?.postMessage('changed') }}
+          onChanged={m => { dirty.current = false; if (m) report(m); bus?.postMessage('changed') }}
           onPropose={propose} />
         {plan && (
           <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
-            onClose={() => setPlan(null)} onError={onError} onSend={send} />
+            onClose={closePanel} onError={onError} onSend={send} />
         )}
-        <div className="toasts">
-          {toasts.map(t => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.text}{t.sub && <small>{t.sub}</small>}</div>)}
-        </div>
+        {feedback}
       </div>
     )
   }
 
   return (
     <div className="app">
-      <header className="top">
-        <div className="nav">
-          <button className="btn" onClick={() => setAnchor(startOfDay(new Date()))}>Сегодня</button>
-          <div>
-            <button className="arrow" onClick={() => go(-1)} aria-label="Назад">‹</button>
-            <button className="arrow" onClick={() => go(1)} aria-label="Вперёд">›</button>
-          </div>
-          <h1 className="period">{title}</h1>
-        </div>
-        <div className="seg" role="tablist">
-          {([['day', 'День'], ['workweek', '5 дн.'], ['week', '7 дн.'], ['month', 'Месяц']] as [View, string][]).map(([v, label]) => (
-            <button key={v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{label}</button>
-          ))}
-        </div>
-        {searchOpen ? (
-          <div className="search-box">
-            <input ref={searchRef} value={searchQ} onChange={e => setSearchQ(e.target.value)}
-              placeholder="Поиск встреч по теме, месту, организатору…" />
-            <button className="arrow" onClick={() => { setSearchOpen(false); setSearchQ('') }} title="Закрыть">×</button>
-            {searchQ.trim().length >= 2 && (
-              <div className="search-results">
-                {searchBusy && <div className="sr-empty">Ищу в календаре…</div>}
-                {!searchBusy && !searchRes.length && <div className="sr-empty">Ничего не найдено</div>}
-                {searchRes.map(e => (
-                  <button key={(e.id ?? '') + e.start} className="sr-row" onClick={() => {
-                    setAnchor(startOfDay(new Date(e.start)))
-                    if (e.id) openEvent(e.id, e)
-                    setSearchOpen(false); setSearchQ('')
-                  }}>
-                    <b>{e.subject || '(без темы)'}</b>
-                    <small>{shortDay(new Date(e.start))}, {e.all_day ? 'весь день' : range(new Date(e.start), new Date(e.end))}{e.location ? ` · ${e.location}` : ''}</small>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <button className="ask" onClick={() => openPlan({ text: '' })}>
-            <Spark />
-            <span className="ph">Спросите ассистента — «найди час с Петровой»</span>
-            <span className="kbd">⌘K</span>
-          </button>
-        )}
-        <div className="right">
-          <button className="gear" title="Поиск по календарю (⌘F)"
-            onClick={() => { setSearchOpen(v => !v); setTimeout(() => searchRef.current?.focus(), 0) }}><SearchIco /></button>
-          <button className="btn primary" style={{ height: 32 }} onClick={() => openPlan({ text: '' })}>+ Событие</button>
-          <div className="status">
-            <span title={ex?.error ? `${ex.error}${ex.hint ? `\n${ex.hint}` : ''}` : ex?.fake ? 'Тестовый календарь' : `Exchange: ${ex?.state ?? 'нет связи с meetbot'}`}>
-              <i className={`dot ${exDot}`} />Exchange{ex?.fake ? ' · тест' : ''}
-            </span>
-            <span title={health?.llm.error ? `${health.llm.error}${health.llm.hint ? `\n${health.llm.hint}` : ''}` : `Модель: ${health?.llm.backend ?? ''}`}>
-              <i className={`dot ${llmDot}`} />GigaCode
-            </span>
-          </div>
-          <button className="btn" style={{ height: 32 }} title="Категории встреч и авто-ответы" onClick={() => { show('categories'); setCatsOpen(true) }}>Категории</button>
-          <button className="gear" title="Настройки" onClick={() => { show('settings'); setSettingsOpen(true) }}><Gear /></button>
+      <header className="global-bar">
+        <strong className="brand"><Spark size={21} />meetbot</strong>
+        <nav className="mode-switch" aria-label="Раздел приложения">
+          <button aria-current={!assistant ? 'page' : undefined} onClick={() => navigate(false)}>Календарь</button>
+          <button aria-current={assistant ? 'page' : undefined} onClick={() => navigate(true)}><Spark />Ассистент</button>
+        </nav>
+        {(assistant || !inboxVisible) && width >= 1050 && reminder}
+        <div className="global-actions">
+          <button className="gear" title="Поиск встреч (⌘F)" aria-label="Поиск встреч" onClick={() => show('search')}><SearchIco size={19} /></button>
+          <button className="btn primary create-event" aria-label="Создать событие" title="Создать событие (⌘K)"
+            onClick={() => plan ? navigate(false) : openPlan({ text: '' })}>+<span> Событие</span></button>
+          <button className="btn categories-entry" onClick={() => show('categories')}>Категории</button>
+          <button className="gear settings-entry" aria-label="Настройки" title={'Настройки · ' + status}
+            onClick={() => show('settings')}><Gear size={19} /><i className={'dot ' + (ex?.state === 'ok' ? 'ok' : 'warn')} /></button>
         </div>
       </header>
-
-      {reminderEv && (
-        <div className="reminder-bar">
-          <span className="rem-txt"><BellIco size={15} /> Скоро начнётся: <b>{reminderEv.subject}</b> ({hhmm(new Date(reminderEv.start))})</span>
-          {reminderEv.online && <JoinLink link={reminderEv.online} text={`Подключиться к ${reminderEv.online.label}`} />}
-          <button className="link" onClick={() => { if (reminderEv.id) openEvent(reminderEv.id, reminderEv); setReminderEv(null) }}>Открыть</button>
-          <button className="link muted" onClick={() => setReminderEv(null)}>Скрыть</button>
+      {(assistant || !inboxVisible) && width < 1050 && reminder}
+      {visited && <div className="mode-content" hidden={!assistant}><AssistantPage active={assistant} /></div>}
+      <div className="mode-content" hidden={assistant}>
+      <div className="calendar-tools">
+        <button className="rail-toggle" aria-pressed={sideVisible} title="Мини-календарь и календари коллег" aria-label="Календари"
+          onClick={toggleSide}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M7 3v14"/></svg></button>
+        <button className="btn today-button" onClick={() => setAnchor(startOfDay(new Date()))}>Сегодня</button>
+        <div className="date-nav">
+          <button className="arrow" onClick={() => go(-1)} aria-label="Назад">‹</button>
+          <button className="arrow" onClick={() => go(1)} aria-label="Вперёд">›</button>
+          <h1 className="period" title={title}>{title}</h1>
         </div>
-      )}
-
-      {eventsError ? (
-        <div className="summary error">
-          <span className="text"><b>{eventsError.message}</b>{eventsError.hint ? ` — ${eventsError.hint}` : ''}</span>
-          <button className="link" onClick={() => { show('settings'); setSettingsOpen(true) }}>Настройки</button>
-          <button className="link" onClick={loadEvents}>Повторить</button>
+        <div className="seg period-switch" role="group" aria-label="Вид календаря">
+          {views.map(([v, label]) => <button key={v} aria-pressed={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{label}</button>)}
         </div>
-      ) : !summaryHidden && (
-        <div className="summary">
-          <Spark />
-          <div className="text">
-            Сегодня <b>{sum.meetings} {plural(sum.meetings, 'встреча', 'встречи', 'встреч')}</b>
-            {sum.conflicts > 0 && <><span className="sep">·</span><span className="warn"><b>{sum.conflicts} {plural(sum.conflicts, 'конфликт', 'конфликта', 'конфликтов')}</b></span></>}
-            {sum.bankHits > 0 && <><span className="sep">·</span>{sum.bankHits} {plural(sum.bankHits, 'приглашение пересекается', 'приглашения пересекаются', 'приглашений пересекаются')} с общебанковскими мероприятиями</>}
-            <span className="sep">·</span>
-            {sum.free ? <>свободно: <b>{hhmm(new Date(sum.free[0]))}–{hhmm(new Date(sum.free[1]))}</b></> : 'свободных окон сегодня нет'}
-          </div>
-          {sum.invites > 0 && (
-            <button className="link" onClick={() => document.querySelector('aside.insp')?.scrollTo({ top: 0, behavior: 'smooth' })}>
-              Разобрать приглашения ({sum.invites})
-            </button>
-          )}
-          <button className="link muted" onClick={() => setSummaryHidden(true)}>Скрыть</button>
-        </div>
-      )}
-
-      <div className="work" style={{ '--side-w': `${sideW}px`, '--insp-w': `${inspW}px` } as React.CSSProperties}>
-        <Sidebar anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} myName={me.name} fake={me.fake}
+        <select className="period-select" aria-label="Вид календаря" value={view} onChange={e => setView(e.target.value as View)}>
+          {views.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        </select>
+        <button className="rail-toggle inbox-toggle" aria-pressed={inboxVisible} onClick={toggleInbox}>
+          Приглашения{count > 0 && <b>{count}</b>}
+        </button>
+      </div>
+      {eventsError && <div className="feedback failed" role="alert">{errorText(eventsError)}
+        <button className="link" onClick={loadEvents}>Повторить</button>
+      </div>}
+      {feedback}
+      <div className={['work', sideVisible && 'with-side', inboxVisible && 'with-inbox', editing && 'editing'].filter(Boolean).join(' ')}
+        onChangeCapture={e => { if (!searchOpen && (e.target as HTMLElement).closest('.panel')) dirty.current = true }}
+        style={{ '--side-w': sideW + 'px', '--insp-w': inspW + 'px' } as React.CSSProperties}>
+        <Sidebar summary={(coversToday ? loadedRange !== rangeKey || eventsError : !separateToday) ? null : <section className="today-brief">
+          <button onClick={() => setAnchor(today)}>Сегодня · {sum.meetings} {plural(sum.meetings, 'встреча', 'встречи', 'встреч')}</button>
+          {!!sum.conflicts && <button className="conflict-link" onClick={() => { setAnchor(today); setRight(true); if (width < 1320) setLeft(false) }}>
+            {sum.conflicts} {plural(sum.conflicts, 'конфликт', 'конфликта', 'конфликтов')}
+          </button>}
+          {sum.free && <button className="link" onClick={() => {
+            const slot = sum.free!
+            openPlan({ manualSlot: { start: new Date(slot[0]), end: new Date(Math.min(slot[1], slot[0] + 60 * MIN)) } })
+          }}>Свободно {range(new Date(sum.free[0]), new Date(sum.free[1]))}</button>}
+        </section>} anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} myName={me.name} fake={me.fake}
           colleagues={colleagues} bankLayer={bankLayer} onBankLayer={setBankLayer}
-          onPick={d => { setAnchor(startOfDay(d)); if (view === 'month') setView('workweek') }}
+          onPick={d => { if (mobile) setLeft(false); setAnchor(startOfDay(d)); if (view === 'month') setView('workweek') }}
           onToggleColleague={email => setColleagues(cs => cs.map(c => c.email === email ? { ...c, on: !c.on } : c))}
           onRemoveColleague={email => setColleagues(cs => cs.filter(c => c.email !== email))}
           directory={directory}
@@ -478,31 +505,43 @@ export default function App() {
           title="Потяните, чтобы изменить ширину колонки приглашений (двойной клик — сброс)"
           onMouseDown={() => setResizing('insp')}
           onDoubleClick={() => setInspW(348)} />
-        <Invites invites={invites} loaded={invitesLoaded} events={events} me={me.email}
+        <Invites reminder={reminder} sync={sync} invites={invites} loaded={invitesLoaded} events={events} me={me.email}
           onPropose={propose} onRespond={respond} onHide={hide} onRemoveCancelled={removeCancelled}
           onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
 
+        {searchOpen && <Panel title="Поиск встреч" onClose={closePanel} storeKey="meetbot.searchMax">
+          <input className="search-field" ref={searchRef} autoFocus value={searchQ} onChange={e => setSearchQ(e.target.value)}
+            aria-label="Поиск по календарю" placeholder="Тема, место или организатор" />
+          {searchBusy && <p>Ищу встречи…</p>}
+          {searchError && <p className="reply-error" role="alert">{searchError}</p>}
+          {!searchError && !searchBusy && searchQ.trim().length >= 2 && !searchRes.length && <p>Встреч не найдено</p>}
+          {!searchBusy && searchRes.map(e => <button key={(e.id ?? '') + e.start} className="sr-row" onClick={() => {
+            setAnchor(startOfDay(new Date(e.start)))
+            if (e.id) openEvent(e.id, e)
+          }}>
+            <b>{e.subject || 'Без темы'}</b>
+            <small>{shortDay(new Date(e.start))}, {e.all_day ? 'весь день' : range(new Date(e.start), new Date(e.end))}{e.location && ' · ' + e.location}</small>
+          </button>)}
+        </Panel>}
         {plan && (
           <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
-            onClose={() => setPlan(null)} onError={onError} onSend={send} />
+            onClose={closePanel} onError={onError} onSend={send} />
         )}
-        {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={() => setOpened(null)} onError={onError}
+        {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={closePanel} onError={onError}
           invite={inviteFor(opened.id)} owner={owners[opened.preview?.owner ?? '']}
-          onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => setOpened(null))}
-          onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => setOpened(null))}
+          onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => { dirty.current = false; setOpened(null) })}
+          onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => { dirty.current = false; setOpened(null) })}
           onPropose={propose}
           onReschedule={reschedule}
-          onChanged={m => { if (m) toast(m); loadEvents(); loadInvites() }} />}
+          onChanged={m => { dirty.current = false; if (m) report(m); loadEvents(); loadInvites() }} />}
         {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
-          onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}
-          onCategories={() => { show('categories'); setCatsOpen(true) }}
-          onSaved={s => { setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
-        {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={() => setCatsOpen(false)} onError={onError}
-          toast={(t, sub) => toast(t, sub)} onSaved={() => { loadEvents(); loadInvites() }} />}
+          onClose={closePanel} onError={onError}
+          onCategories={() => show('categories')}
+          onSaved={s => { dirty.current = false; setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
+        {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={closePanel} onError={onError}
+          onDirty={() => { dirty.current = true }} onSaved={() => { dirty.current = false; loadEvents(); loadInvites() }} />}
       </div>
 
-      <div className="toasts">
-        {toasts.map(t => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.text}{t.sub && <small>{t.sub}</small>}</div>)}
       </div>
     </div>
   )

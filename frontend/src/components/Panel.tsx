@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const ICON = {
   popout: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
@@ -31,6 +31,7 @@ export function Panel({ title, color, size = 'normal', popoutUrl, solo, onClose,
   foot?: React.ReactNode
   storeKey?: string
 }) {
+  const panel = useRef<HTMLElement>(null)
   const [max, setMax] = useState(() => localStorage.getItem(storeKey) === '1')
   const widthKey = `${storeKey}.w.${size}`
   const [customW, setCustomW] = useState<number | null>(() => {
@@ -59,7 +60,7 @@ export function Panel({ title, color, size = 'normal', popoutUrl, solo, onClose,
   }, [dragging, widthKey])
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (e.key !== 'Escape' || e.defaultPrevented || !panel.current?.getClientRects().length) return
       const t = e.target as HTMLElement
       if (t.closest?.('input, textarea, select') && (t as HTMLInputElement).value) return  // Esc в поле не теряет набранное
       onClose()
@@ -69,7 +70,7 @@ export function Panel({ title, color, size = 'normal', popoutUrl, solo, onClose,
   }, [onClose])
   const toggleMax = () => { setMax(!max); localStorage.setItem(storeKey, max ? '0' : '1') }
   return (
-    <aside className={`panel ${size}${max && !solo ? ' max' : ''}${solo ? ' solo' : ''}`}
+    <aside ref={panel} className={`panel ${size}${max && !solo ? ' max' : ''}${solo ? ' solo' : ''}`}
       style={!solo && !max && customW ? { width: `min(${customW}px, 100vw)` } : undefined}
       role="dialog" aria-label={typeof title === 'string' ? title : undefined}>
       {!solo && !max && (

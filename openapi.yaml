@@ -489,6 +489,72 @@ paths:
                   elapsed_ms: {type: integer}
         "502": {$ref: "#/components/responses/Error"}
 
+  /api/assistant/parse:
+    post:
+      summary: Разобрать команду планирования
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string}
+                known_people:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name: {type: string}
+                      email: {type: string}
+      responses:
+        "200": {description: Извлечённые параметры и признак used_llm}
+
+  /api/assistant/feed:
+    get:
+      summary: Загрузить сводку, историю, приглашения и повестку ассистента
+      responses:
+        "200": {description: Лента ассистента}
+
+  /api/assistant/chat:
+    post:
+      summary: Отправить сообщение ассистенту
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        "200": {description: Сообщение пользователя и ответ ассистента}
+        "400": {$ref: "#/components/responses/Error"}
+    delete:
+      summary: Очистить историю чата и черновики
+      responses:
+        "200": {description: Обновлённая лента ассистента}
+
+  /api/assistant/commit:
+    post:
+      summary: Создать встречу из черновика
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message_id]
+              properties:
+                message_id: {type: integer}
+                slot_index: {type: integer, minimum: 0, default: 0}
+      responses:
+        "200": {description: Обновлённый черновик и созданная встреча при первом подтверждении}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+
 components:
   parameters:
     Start: {name: start, in: query, schema: {type: string, format: date-time}, description: начало периода}

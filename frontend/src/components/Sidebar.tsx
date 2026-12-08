@@ -13,6 +13,7 @@ export interface Colleague {
 }
 
 interface Props {
+  summary: React.ReactNode
   anchor: Date
   visible: Date[]
   now: Date
@@ -61,6 +62,7 @@ export function Sidebar(p: Props) {
           })}
         </div>
 
+        {p.summary}
         <div className="sect">
           <h2>Календари <button title="Добавить календарь коллеги" onClick={() => setAdding(!adding)}>+</button></h2>
           <div className="cal on"><i className="cdot fill" style={{ color: 'var(--primary-c)' }} /><span className="name">Мой календарь</span></div>
@@ -98,7 +100,7 @@ export function Sidebar(p: Props) {
       <div className="me">
         <Avatar p={{ email: p.me || '?', name: p.myName ?? '' }} size={32} />
         <div className="who"><b title={p.me}>{p.myName || p.me || '…'}</b>
-          <small>{p.myName ? p.me : p.fake ? 'Тестовый календарь' : 'Exchange · синхронизация'}</small></div>
+          <small>{p.fake ? 'Тестовый календарь' : p.myName ? p.me : 'Exchange · синхронизация'}</small></div>
       </div>
     </aside>
   )

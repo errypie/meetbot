@@ -241,7 +241,7 @@ class FakeCalendar:
                     body_html, inline = RELEASE_HTML if "релиза" in e["subject"] else LEADERS_HTML, {"banner@meetbot": _banner_png()}
                     body = ""
                     attachments = [{"id": "att-plan", "name": "План_релиза_4.2.txt", "size": 248, "content_type": "text/plain; charset=utf-8"}]
-                rooms = [{"email": e["_room"], "name": next((r["name"] for l in ROOM_LISTS for r in l["rooms"] if r["email"] == e["_room"]), e["_room"]), "response": "Accept"}] if e.get("_room") else []
+                rooms = [{"email": e["_room"], "name": next((n for _, rlist in ROOMS for em, n in rlist if em == e["_room"]), e["_room"]), "response": "Accept"}] if e.get("_room") else []
                 out.update(body=body, body_html=body_html, inline=inline, attachments=attachments,
                            required=required, optional=optional, rooms=rooms,
                            series_id="fake-series-" + event_id.split("-")[2] if e["recurring"] else None)
