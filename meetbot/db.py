@@ -65,6 +65,12 @@ CREATE TABLE IF NOT EXISTS cache (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cache_updated ON cache(updated_at);
+CREATE TABLE IF NOT EXISTS photos (
+    email TEXT PRIMARY KEY,
+    data BLOB,
+    content_type TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL
+);
 """
 INVITE_STATUSES = ("new", "seen", "done")
 
@@ -206,6 +212,20 @@ class Database:
     def cache_prune(self, max_age_s: float = 7 * 86400) -> None:
         import time as _time
         self._q("DELETE FROM cache WHERE updated_at < ?", (_time.time() - max_age_s,))
+
+    # --- постоянный кэш фото сотрудников (BLOB в SQLite) --------------------------
+    def photo_get(self, email: str) -> Optional[tuple]:
+        """Возвращает (bytes | None, content_type, updated_at) или None, если записи нет."""
+        rows = self._q("SELECT data, content_type, updated_at FROM photos WHERE email = ?", (email.lower(),))
+        if not rows:
+            return None
+        r = rows[0]
+        return (bytes(r["data"]) if r["data"] is not None else None, r["content_type"], float(r["updated_at"]))
+
+    def photo_set(self, email: str, data: Optional[bytes], content_type: str = "") -> None:
+        import time as _time
+        self._q("INSERT OR REPLACE INTO photos(email, data, content_type, updated_at) VALUES (?, ?, ?, ?)",
+                (email.lower(), sqlite3.Binary(data) if data is not None else None, content_type, _time.time()))
 
 
 def _invite_row(row: sqlite3.Row) -> dict:

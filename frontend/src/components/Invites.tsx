@@ -31,6 +31,7 @@ const when = (i: Invite) => {
 
 function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' | 'onRefresh' | 'loaded'> & { inv: Invite; open: boolean; onExpand: () => void }) {
   const [detail, setDetail] = useState<InviteDetail>()
+  const [loadingDetail, setLoadingDetail] = useState(false)
   const [declining, setDeclining] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -42,9 +43,15 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
   const silent = () => { setBusy(true); p.onRespond(inv, 'accept', undefined, undefined, false).finally(() => setBusy(false)) }
   const dec = inv.decision
   useEffect(() => {
-    if (!open || detail) return
-    api.invite(inv.id).then(setDetail).catch(p.onError)
-  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open || detail || inv.kind !== 'request') return
+    let stop = false
+    setLoadingDetail(true)
+    api.invite(inv.id)
+      .then(d => { if (!stop) setDetail(d) })
+      .catch(e => { if (!stop) p.onError(e) })
+      .finally(() => { if (!stop) setLoadingDetail(false) })
+    return () => { stop = true }
+  }, [open, inv.id, inv.kind]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const conflicts = inv.conflicts ?? []
   const advice = advise(inv, events, detail)
@@ -63,8 +70,16 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
   // сама встреча в календаре участника — не занятость
   const busyOthers = detail?.attendees_busy.filter(a => a.conflicts.some(c =>
     !(inv.start && inv.end && Date.parse(c.start) === Date.parse(inv.start) && Date.parse(c.end) === Date.parse(inv.end)))) ?? []
+  const canOpen = inv.kind === 'request' && !!inv.calendar_id
+  const handleCardClick = (ev: React.MouseEvent) => {
+    if (!canOpen) return
+    if ((ev.target as HTMLElement).closest('button, a, textarea, input, select')) return
+    p.onOpen(inv)
+  }
   return (
-    <div className={`card${inv.status === 'new' ? ' new' : ''}`}>
+    <div className={`card${inv.status === 'new' ? ' new' : ''}${canOpen ? ' clickable' : ''}`}
+      onClick={handleCardClick}
+      title={canOpen ? 'Нажмите на карточку, чтобы открыть встречу' : undefined}>
       <div>
         <h3>{inv.subject}</h3>
         <p className="meta">{inv.sender_name || inv.sender} · {when(inv)}{inv.location && inv.location !== inv.online?.label ? ` · ${inv.location}` : ''}
@@ -74,14 +89,13 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         {inv.category && <span className="cat-pill" style={{ background: `${inv.category_color}22`, color: inv.category_color ?? undefined, borderColor: `${inv.category_color}55` }}
           title={inv.category_reason ?? ''}>{inv.category}</span>}
         <AvatarStack people={[...inv.required, ...inv.optional].filter(x => x.email !== me)} max={5} size={22} />
-        {inv.kind === 'request' && inv.calendar_id && <button className="link" onClick={() => p.onOpen(inv)}>Подробнее</button>}
       </div>
       {inv.kind === 'cancel' ? <span className="pill neutral">Встреча отменена</span>
         : advice.kind === 'decline' ? <span className="pill bad">{advice.text.split(' — ')[0]}</span>
         : conflicts.length ? <span className="pill bad">Пересекается: {conflicts.map(c => c.subject).join(', ')}</span>
         : inv.conflicts === null ? <span className="pill warn">Пересечения неизвестны</span>
         : <span className="pill ok">Время свободно</span>}
-      {!detail && <div className="people"><Loading kind="slots" inline /></div>}
+      {loadingDetail && <div className="people"><Loading kind="slots" inline /></div>}
       {busyOthers.length > 0 && (
         <div className="people">Заняты: {busyOthers.map(a => <span key={a.email} className="busy" title={a.email}>{a.name || a.email}</span>)}</div>
       )}

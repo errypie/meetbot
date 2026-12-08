@@ -365,20 +365,30 @@ class Worker:
 
     # --- фото ----------------------------------------------------------------------
     def photo(self, email: str) -> Optional[tuple]:
-        """Фото из Exchange (байты, тип) или None; кэш на сутки, отсутствие фото тоже кэшируется."""
+        """Фото из Exchange (байты, тип) или None; постоянный кэш в SQLite на 14 дней (включая отсутствие фото)."""
         key = email.strip().lower()
         if not EMAIL_RE.match(key):
             raise ValueError("Неверный адрес: {}".format(email))
+        now = time.time()
         hit = self._photos.get(key)
-        if hit and time.time() - hit[0] < PHOTO_TTL:
+        if hit and now - hit[0] < PHOTO_TTL:
             return hit[1]
+        db_hit = self.db.photo_get(key)
+        if db_hit and now - db_hit[2] < 14 * 86400:
+            val = (db_hit[0], db_hit[1]) if db_hit[0] is not None else None
+            self._photos[key] = (now, val)
+            return val
         try:
             found = self._call(lambda src: src.photo(key))
         except CalendarError:
             return None  # сбой связи не кэшируем
         if len(self._photos) >= PHOTO_CACHE:
             self._photos.pop(next(iter(self._photos)))
-        self._photos[key] = (time.time(), found)
+        self._photos[key] = (now, found)
+        if found:
+            self.db.photo_set(key, found[0], found[1])
+        else:
+            self.db.photo_set(key, None, "")
         return found
 
     # --- ФИО вместо логинов ------------------------------------------------------------
@@ -462,9 +472,16 @@ class Worker:
             me = self._call(lambda src: src.me()).lower()
             people = [p["email"] for p in cur.get("required", []) + cur.get("optional", [])
                       if p.get("email") and p["email"].lower() != me][:MAX_PEOPLE]
-            mine = self.events(start - timedelta(days=1), start + timedelta(days=int(s["slot_search_days"]) + 1))
-            cur["conflicts"] = conflicts(mine, start, end, [cur.get("calendar_id")])
-            fb = self._call(lambda src: src.free_busy(people, start, end)) if people else {}
+            try:
+                mine = self.events(start - timedelta(days=1), start + timedelta(days=int(s["slot_search_days"]) + 1))
+                cur["conflicts"] = conflicts(mine, start, end, [cur.get("calendar_id")])
+            except CalendarError:
+                mine = None
+                cur["conflicts"] = None
+            try:
+                fb = self._call(lambda src: src.free_busy(people, start, end)) if people else {}
+            except CalendarError:
+                fb = {}
             known = {p["email"].lower(): p.get("name") or "" for p in cur.get("required", []) + cur.get("optional", [])
                      if p.get("email")}
             cur["attendees_busy"] = [
@@ -473,8 +490,8 @@ class Worker:
                                and parse_iso(b["start"]) < end and parse_iso(b["end"]) > start]}
                 for email, info in fb.items()]
             self.with_names(cur["attendees_busy"])
-            own_busy = [e for e in mine if e.get("id") != cur.get("calendar_id")]
-            cur["free_slots"] = [] if cur.get("all_day") else self._slots(own_busy, start, end - start, s)
+            own_busy = [e for e in (mine or []) if e.get("id") != cur.get("calendar_id")]
+            cur["free_slots"] = [] if (cur.get("all_day") or mine is None) else self._slots(own_busy, start, end - start, s)
             return cur
 
         res = dict(self._cached("invite_detail:{}".format(iid), 300, 86400, _analyze))
