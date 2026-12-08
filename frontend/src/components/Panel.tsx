@@ -32,6 +32,31 @@ export function Panel({ title, color, size = 'normal', popoutUrl, solo, onClose,
   storeKey?: string
 }) {
   const [max, setMax] = useState(() => localStorage.getItem(storeKey) === '1')
+  const widthKey = `${storeKey}.w.${size}`
+  const [customW, setCustomW] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem(widthKey) || 0)
+    return v >= 360 ? v : null
+  })
+  const [dragging, setDragging] = useState(false)
+  useEffect(() => {
+    if (!dragging) return
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (e: MouseEvent) => {
+      const w = Math.max(360, Math.min(window.innerWidth - 40, window.innerWidth - e.clientX))
+      setCustomW(w)
+      localStorage.setItem(widthKey, String(w))
+    }
+    const onUp = () => setDragging(false)
+    addEventListener('mousemove', onMove)
+    addEventListener('mouseup', onUp)
+    return () => {
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      removeEventListener('mousemove', onMove)
+      removeEventListener('mouseup', onUp)
+    }
+  }, [dragging, widthKey])
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -44,7 +69,15 @@ export function Panel({ title, color, size = 'normal', popoutUrl, solo, onClose,
   }, [onClose])
   const toggleMax = () => { setMax(!max); localStorage.setItem(storeKey, max ? '0' : '1') }
   return (
-    <aside className={`panel ${size}${max && !solo ? ' max' : ''}${solo ? ' solo' : ''}`} role="dialog" aria-label={typeof title === 'string' ? title : undefined}>
+    <aside className={`panel ${size}${max && !solo ? ' max' : ''}${solo ? ' solo' : ''}`}
+      style={!solo && !max && customW ? { width: `min(${customW}px, 100vw)` } : undefined}
+      role="dialog" aria-label={typeof title === 'string' ? title : undefined}>
+      {!solo && !max && (
+        <div className={`panel-resizer${dragging ? ' active' : ''}`}
+          title="Потяните за край, чтобы изменить ширину панели"
+          onMouseDown={() => setDragging(true)}
+          onDoubleClick={() => { setCustomW(null); localStorage.removeItem(widthKey) }} />
+      )}
       <div className="p-bar" style={color ? { background: color } : undefined} />
       <header className="p-head">
         <h2>{title}</h2>

@@ -47,6 +47,30 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([])
   const [theme, setTheme] = useState<'light' | 'dark'>(() => load('meetbot.theme', 'light'))
   const [density, setDensity] = useState<'normal' | 'compact'>(() => load('meetbot.density', 'normal'))
+  const [sideW, setSideW] = useState<number>(() => load('meetbot.sideW', 236))
+  const [inspW, setInspW] = useState<number>(() => load('meetbot.inspW', 348))
+  const [resizing, setResizing] = useState<null | 'side' | 'insp'>(null)
+
+  useEffect(() => { localStorage.setItem('meetbot.sideW', JSON.stringify(sideW)) }, [sideW])
+  useEffect(() => { localStorage.setItem('meetbot.inspW', JSON.stringify(inspW)) }, [inspW])
+  useEffect(() => {
+    if (!resizing) return
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (e: MouseEvent) => {
+      if (resizing === 'side') setSideW(Math.max(170, Math.min(460, e.clientX)))
+      else setInspW(Math.max(270, Math.min(600, window.innerWidth - e.clientX)))
+    }
+    const onUp = () => setResizing(null)
+    addEventListener('mousemove', onMove)
+    addEventListener('mouseup', onUp)
+    return () => {
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      removeEventListener('mousemove', onMove)
+      removeEventListener('mouseup', onUp)
+    }
+  }, [resizing])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -426,7 +450,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="work">
+      <div className="work" style={{ '--side-w': `${sideW}px`, '--insp-w': `${inspW}px` } as React.CSSProperties}>
         <Sidebar anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} myName={me.name} fake={me.fake}
           colleagues={colleagues} bankLayer={bankLayer} onBankLayer={setBankLayer}
           onPick={d => { setAnchor(startOfDay(d)); if (view === 'month') setView('workweek') }}
@@ -437,6 +461,10 @@ export default function App() {
             if (colleagues.some(c => c.email.toLowerCase() === email.toLowerCase())) return
             setColleagues(cs => [...cs, { email, name: name || email, color: COLORS[cs.length % COLORS.length], on: true }])
           }} />
+        <div className={`splitter${resizing === 'side' ? ' active' : ''}`}
+          title="Потяните, чтобы изменить ширину колонки календарей (двойной клик — сброс)"
+          onMouseDown={() => setResizing('side')}
+          onDoubleClick={() => setSideW(236)} />
         {view === 'month'
           ? <MonthGrid anchor={anchor} events={visible} overlays={overlays} now={now}
               onDay={d => { setAnchor(d); setView('day') }}
@@ -450,6 +478,10 @@ export default function App() {
               loading={loadedRange !== rangeKey && !eventsError}
               hourPx={density === 'compact' ? 52 : 64}
               onSuggest={s => openPlan({ text: '', from: new Date(s), days: 1, duration: 60 })} />}
+        <div className={`splitter${resizing === 'insp' ? ' active' : ''}`}
+          title="Потяните, чтобы изменить ширину колонки приглашений (двойной клик — сброс)"
+          onMouseDown={() => setResizing('insp')}
+          onDoubleClick={() => setInspW(348)} />
         <Invites invites={invites} loaded={invitesLoaded} events={events} me={me.email}
           onPropose={propose} onRespond={respond} onHide={hide} onRemoveCancelled={removeCancelled}
           onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
