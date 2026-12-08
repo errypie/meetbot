@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import type { Person } from '../api'
-import { Avatar } from './People'
+import type { Person, Health } from '../api'
+import { Avatar, MeCard } from './People'
 import { PersonPicker } from './PersonPicker'
 import { MONTHS, WD_SHORT, addDays, sameDay, startOfWeek } from '../time'
 
@@ -19,6 +19,7 @@ interface Props {
   now: Date
   me: string
   myName?: string
+  health?: Health | null
   fake: boolean
   colleagues: Colleague[]
   bankLayer: boolean
@@ -97,11 +98,7 @@ export function Sidebar(p: Props) {
         </div>
       </div>
 
-      <div className="me">
-        <Avatar p={{ email: p.me || '?', name: p.myName ?? '' }} size={32} />
-        <div className="who"><b title={p.me}>{p.myName || p.me || '…'}</b>
-          <small>{p.fake ? 'Тестовый календарь' : p.myName ? p.me : 'Exchange · синхронизация'}</small></div>
-      </div>
+      <MeCard email={p.me} name={p.myName} fake={p.fake} health={p.health} />
     </aside>
   )
 }

@@ -15,7 +15,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, List, Optional, Sequence
 
 from . import links
-from .exchange import CalendarError
+from .exchange import CalendarError, NotFound
 from .slots import local_tz, overlaps, to_iso
 
 ME = "ivanov.ii@sigma.example.ru"
@@ -260,7 +260,7 @@ class FakeCalendar:
                            attachments=[{"id": "att-demo", "name": "Повестка_демо.txt", "size": 192, "content_type": "text/plain; charset=utf-8"}] if "Демо" in inv["subject"] else [],
                            required=inv["required"], optional=inv["optional"], rooms=[], series_id=None)
                 return out
-        raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
+        raise NotFound("Встреча не найдена: возможно, её удалили в Outlook")
 
     def attachment(self, event_id: str, attachment_id: str) -> Optional[tuple]:
         if attachment_id == "att-plan":
@@ -315,7 +315,7 @@ class FakeCalendar:
             target_id = ev["id"]
             org = ev.get("organizer") or ""
         else:
-            raise CalendarError("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
+            raise NotFound("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
         with self._lock:
             self._answers[target_id] = my
             if send:

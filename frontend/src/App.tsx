@@ -134,14 +134,13 @@ export default function App() {
     if (dirty.current && !window.confirm('Закрыть панель и потерять несохранённые изменения?')) return false
     dirty.current = false
     setNotice(null)
-    if (!SOLO_EVENT) navigate(false)
     setPlan(null)
     if (!SOLO_EVENT) setOpened(null)
     setSettingsOpen(what === 'settings')
     setCatsOpen(what === 'categories')
     setSearchOpen(what === 'search')
     return true
-  }, [navigate])
+  }, [])
   const openPlan = useCallback((p: PlanPreset) => { if (show('plan')) setPlan(p) }, [show])
   const openEvent = useCallback((id: string, preview?: CalEvent) => { if (show('event')) setOpened({ id, preview }) }, [show])
   const closePanel = () => { show('none') }
@@ -399,6 +398,41 @@ export default function App() {
   const ex = health?.exchange
   const status = ex?.fake ? 'Тестовый календарь' : ex?.error || ex?.state || 'Проверка подключения'
 
+  // панели справа открываются там, где вы сейчас: в календаре или в ассистенте
+  const panels = <>
+        {searchOpen && <Panel title="Поиск встреч" onClose={closePanel} storeKey="meetbot.searchMax">
+          <input className="search-field" ref={searchRef} autoFocus value={searchQ} onChange={e => setSearchQ(e.target.value)}
+            aria-label="Поиск по календарю" placeholder="Тема, место или организатор" />
+          {searchBusy && <p>Ищу встречи…</p>}
+          {searchError && <p className="reply-error" role="alert">{searchError}</p>}
+          {!searchError && !searchBusy && searchQ.trim().length >= 2 && !searchRes.length && <p>Встреч не найдено</p>}
+          {!searchBusy && searchRes.map(e => <button key={(e.id ?? '') + e.start} className="sr-row" onClick={() => {
+            setAnchor(startOfDay(new Date(e.start)))
+            if (e.id) openEvent(e.id, e)
+          }}>
+            <b>{e.subject || 'Без темы'}</b>
+            <small>{shortDay(new Date(e.start))}, {e.all_day ? 'весь день' : range(new Date(e.start), new Date(e.end))}{e.location && ' · ' + e.location}</small>
+          </button>)}
+        </Panel>}
+        {plan && (
+          <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
+            onClose={closePanel} onError={onError} onSend={send} />
+        )}
+        {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={closePanel} onError={onError}
+          invite={inviteFor(opened.id)} owner={owners[opened.preview?.owner ?? '']}
+          onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => { dirty.current = false; setOpened(null) })}
+          onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => { dirty.current = false; setOpened(null) })}
+          onPropose={propose}
+          onReschedule={reschedule}
+          onChanged={m => { dirty.current = false; if (m) report(m); loadEvents(); loadInvites() }} />}
+        {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
+          onClose={closePanel} onError={onError}
+          onCategories={() => show('categories')}
+          onSaved={s => { dirty.current = false; setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
+        {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={closePanel} onError={onError}
+          onDirty={() => { dirty.current = true }} onSaved={() => { dirty.current = false; loadEvents(); loadInvites() }} />}
+  </>
+
   if (SOLO_EVENT) {
     return (
       <div className="app solo">
@@ -430,14 +464,23 @@ export default function App() {
         <div className="global-actions">
           <button className="gear" title="Поиск встреч (⌘F)" aria-label="Поиск встреч" onClick={() => show('search')}><SearchIco size={19} /></button>
           <button className="btn primary create-event" aria-label="Создать событие" title="Создать событие (⌘K)"
-            onClick={() => plan ? navigate(false) : openPlan({ text: '' })}>+<span> Событие</span></button>
+            onClick={() => openPlan({ text: '' })}>+<span> Событие</span></button>
           <button className="btn categories-entry" onClick={() => show('categories')}>Категории</button>
           <button className="gear settings-entry" aria-label="Настройки" title={'Настройки · ' + status}
             onClick={() => show('settings')}><Gear size={19} /><i className={'dot ' + (ex?.state === 'ok' ? 'ok' : 'warn')} /></button>
         </div>
       </header>
       {(assistant || !inboxVisible) && width < 1050 && reminder}
-      {visited && <div className="mode-content" hidden={!assistant}><AssistantPage active={assistant} /></div>}
+      {visited && <div className="mode-content" hidden={!assistant}>
+        {assistant && feedback}
+        <div className="work assistant-work" style={{ '--side-w': sideW + 'px', '--insp-w': inspW + 'px' } as React.CSSProperties}>
+          <AssistantPage active={assistant} me={me} health={health} invites={invites} events={events} onError={onError} onReport={report}
+            onRespond={respond} onPropose={propose} onPlan={openPlan} onHide={hide} onRemoveCancelled={removeCancelled}
+            onOpenEvent={openEvent} selected={opened?.id ?? null} onChanged={changed}
+            resizing={resizing} onResize={setResizing} onResetSize={w => w === 'side' ? setSideW(236) : setInspW(348)} />
+          {assistant && panels}
+        </div>
+      </div>}
       <div className="mode-content" hidden={assistant}>
       <div className="calendar-tools">
         <button className="rail-toggle" aria-pressed={sideVisible} title="Мини-календарь и календари коллег" aria-label="Календари"
@@ -474,7 +517,7 @@ export default function App() {
             const slot = sum.free!
             openPlan({ manualSlot: { start: new Date(slot[0]), end: new Date(Math.min(slot[1], slot[0] + 60 * MIN)) } })
           }}>Свободно {range(new Date(sum.free[0]), new Date(sum.free[1]))}</button>}
-        </section>} anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} myName={me.name} fake={me.fake}
+        </section>} anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} myName={me.name} fake={me.fake} health={health}
           colleagues={colleagues} bankLayer={bankLayer} onBankLayer={setBankLayer}
           onPick={d => { if (mobile) setLeft(false); setAnchor(startOfDay(d)); if (view === 'month') setView('workweek') }}
           onToggleColleague={email => setColleagues(cs => cs.map(c => c.email === email ? { ...c, on: !c.on } : c))}
@@ -509,37 +552,7 @@ export default function App() {
           onPropose={propose} onRespond={respond} onHide={hide} onRemoveCancelled={removeCancelled}
           onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
 
-        {searchOpen && <Panel title="Поиск встреч" onClose={closePanel} storeKey="meetbot.searchMax">
-          <input className="search-field" ref={searchRef} autoFocus value={searchQ} onChange={e => setSearchQ(e.target.value)}
-            aria-label="Поиск по календарю" placeholder="Тема, место или организатор" />
-          {searchBusy && <p>Ищу встречи…</p>}
-          {searchError && <p className="reply-error" role="alert">{searchError}</p>}
-          {!searchError && !searchBusy && searchQ.trim().length >= 2 && !searchRes.length && <p>Встреч не найдено</p>}
-          {!searchBusy && searchRes.map(e => <button key={(e.id ?? '') + e.start} className="sr-row" onClick={() => {
-            setAnchor(startOfDay(new Date(e.start)))
-            if (e.id) openEvent(e.id, e)
-          }}>
-            <b>{e.subject || 'Без темы'}</b>
-            <small>{shortDay(new Date(e.start))}, {e.all_day ? 'весь день' : range(new Date(e.start), new Date(e.end))}{e.location && ' · ' + e.location}</small>
-          </button>)}
-        </Panel>}
-        {plan && (
-          <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
-            onClose={closePanel} onError={onError} onSend={send} />
-        )}
-        {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={closePanel} onError={onError}
-          invite={inviteFor(opened.id)} owner={owners[opened.preview?.owner ?? '']}
-          onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => { dirty.current = false; setOpened(null) })}
-          onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => { dirty.current = false; setOpened(null) })}
-          onPropose={propose}
-          onReschedule={reschedule}
-          onChanged={m => { dirty.current = false; if (m) report(m); loadEvents(); loadInvites() }} />}
-        {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
-          onClose={closePanel} onError={onError}
-          onCategories={() => show('categories')}
-          onSaved={s => { dirty.current = false; setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
-        {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={closePanel} onError={onError}
-          onDirty={() => { dirty.current = true }} onSaved={() => { dirty.current = false; loadEvents(); loadInvites() }} />}
+        {!assistant && panels}
       </div>
 
       </div>

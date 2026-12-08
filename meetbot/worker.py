@@ -610,6 +610,8 @@ class Worker:
         if reminder is not None and (not isinstance(reminder, int) or isinstance(reminder, bool) or not 0 <= reminder <= 40320):
             raise ValueError("Напоминание — целое число минут от 0 до 40320 или null")
         rec = _clean_recurrence(recurrence) if recurrence else None
+        if categories and not isinstance(categories, (list, tuple)):
+            raise ValueError("categories — список названий")  # строка иначе разошлась бы на буквы
         cats = [str(c).strip()[:60] for c in (categories or []) if str(c).strip()][:20]
         me = self._call(lambda src: src.me()).lower()
         required = [a for a in required if a.lower() != me]
@@ -742,6 +744,8 @@ class Worker:
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
+        if inv["kind"] != "cancel":  # иначе так можно было бы удалить из календаря встречу, на которую ещё не ответили
+            raise ValueError("Удалить из календаря можно только отменённую встречу")
         if inv.get("calendar_id"):
             try:
                 self._call(lambda src: src.delete_event(inv["calendar_id"], scope="occurrence", message=""))

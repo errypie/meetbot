@@ -26,6 +26,10 @@ class CalendarError(RuntimeError):
     """Понятная ошибка источника: показывается пользователю как есть."""
 
 
+class NotFound(CalendarError):
+    """Встречи или приглашения уже нет в Exchange — это 404, а не сбой связи (502)."""
+
+
 class ExchangeCalendar:
     EVENT_FIELDS = ("subject", "start", "end", "is_all_day", "location", "organizer", "my_response_type",
                     "legacy_free_busy_status", "is_cancelled", "is_meeting", "type", "categories", "sensitivity",
@@ -74,7 +78,7 @@ class ExchangeCalendar:
         """Встреча целиком: участники с ответами, переговорные, текст, вложения, связь с серией."""
         item = self._fresh(event_id)
         if item is None:
-            raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
+            raise NotFound("Встреча не найдена: возможно, её удалили в Outlook")
         out = _event_dict(item)
         out.update(body=_text_body(item), body_html=_html_body(item), inline=_inline_images(item),
                    attachments=_attachments_meta(item),
@@ -249,7 +253,7 @@ class ExchangeCalendar:
 
         item = self._fresh(item_id) or self._fresh(calendar_id)
         if item is None or not hasattr(item, "accept"):
-            raise CalendarError("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
+            raise NotFound("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
         if scope == "series" and getattr(item, "type", "") in ("Occurrence", "Exception") and hasattr(item, "recurring_master"):
             master = item.recurring_master()
             if master is not None:
@@ -309,7 +313,7 @@ class ExchangeCalendar:
 
         item = self._fresh(event_id)
         if item is None:
-            raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
+            raise NotFound("Встреча не найдена: возможно, её удалили в Outlook")
         if scope == "series" and getattr(item, "type", "") in ("Occurrence", "Exception"):
             master = item.recurring_master()
             if master is not None:

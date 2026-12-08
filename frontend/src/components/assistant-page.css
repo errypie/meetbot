@@ -57,3 +57,125 @@ button.assistant-chip:hover { background: var(--primary-fixed); }
 @media (max-width: 800px) {
   .assistant-mini-brief { display: none; }
 }
+
+/* --- вкладка «Ассистент» с теми же элементами, что в календаре --- */
+.assistant-work { flex: 1; min-height: 0; display: flex }
+.assistant-work > .assistant-page { flex: 1; min-width: 0 }
+.nav-title { display: block; margin: 14px 9px 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--outline) }
+.assistant-nav button > span { display: inline-flex; align-items: center; gap: 7px; min-width: 0 }
+.assistant-nav .count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--primary-c); color: #fff; font-size: 11px; display: grid; place-items: center }
+.assistant-nav .count.muted { background: var(--high); color: var(--on-var) }
+.assistant-utilities { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: auto }
+.assistant-utilities .link { width: auto !important; padding: 4px 9px !important }
+.assistant-profile { display: flex !important; align-items: center; gap: 10px }
+.assistant-profile > span { display: grid; gap: 2px; min-width: 0 }
+.assistant-profile small.ok { color: var(--on-green) }
+.assistant-page .bad { color: var(--error) }
+.assistant-mini-brief .link { padding: 0; justify-self: start; font-size: 12px }
+.assistant-page .empty { color: var(--on-var); font-size: 13px; line-height: 1.5; padding: 10px 2px }
+
+/* лента */
+.assistant-message.invite .assistant-avatar { font-size: 15px }
+.assistant-message-content > .card { box-shadow: none }
+.assistant-thread .card .acts { display: flex; flex-wrap: wrap; width: auto }
+.assistant-thread .card .acts > button { width: auto; flex: 0 0 auto; padding: 8px 14px }
+.assistant-thread .card .acts > button.main { order: -1 }
+.assistant-summary { display: flex; gap: 8px; margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--low); border: 1px solid var(--line); line-height: 1.5; font-size: 13px }
+.assistant-summary > svg { flex: none; margin-top: 2px; color: var(--primary-c) }
+.assistant-summary b { display: block; color: var(--primary-c); font-size: 12px; margin-bottom: 2px }
+.assistant-user { animation: msg-in .25s ease-out }
+.assistant-user.sending { opacity: .7 }
+.assistant-message { animation: msg-in .3s ease-out }
+@keyframes msg-in { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
+.assistant-typing { display: inline-flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 4px 14px 14px 14px; background: var(--low); border: 1px solid var(--line); width: fit-content }
+.assistant-status { justify-self: center }
+
+/* черновик встречи */
+.assistant-card.draft { background: #fff; box-shadow: 0 4px 18px rgba(0, 112, 235, .08) }
+.draft-when { color: var(--on-var) }
+.draft-when .ok { color: var(--on-green); font-weight: 600 }
+.assistant-person { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 20px; border: 1px solid var(--line); background: var(--low); font-size: 13px }
+.assistant-person small { color: var(--on-var) }
+.assistant-room { font-size: 13px }
+.assistant-room small { color: var(--on-green) }
+.assistant-slots { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px }
+.slot-chip { padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line); background: #fff; font-size: 12px }
+.slot-chip:hover:not(:disabled) { border-color: var(--primary-c) }
+.slot-chip.on { border-color: var(--primary-c); background: var(--primary-fixed); color: var(--on-pfv); font-weight: 600 }
+.draft-foot { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
+.draft-done strong { color: var(--on-green) }
+
+/* аудит */
+.audit-head { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--on-var) }
+.audit-head b { font-size: 18px; color: var(--on); margin-right: 3px }
+.audit-head .hot b { color: var(--error) }
+.audit-bars { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); gap: 10px; margin-top: 14px; height: 130px; align-items: end }
+.audit-day { display: grid; grid-template-rows: auto 1fr auto; justify-items: center; gap: 4px; height: 100% }
+.audit-day > span { width: 26px; height: 100%; display: flex; align-items: flex-end; background: var(--lowest); border-radius: 6px }
+.audit-day i { display: block; width: 100%; border-radius: 6px; background: linear-gradient(180deg, var(--primary-c), #6aa8f5); animation: bar-up .6s cubic-bezier(.2, .8, .2, 1) both }
+.audit-day i.hot { background: linear-gradient(180deg, #e5484d, #f59e9e) }
+.audit-day b { font-size: 12px } .audit-day small { font-size: 11px }
+@keyframes bar-up { from { transform: scaleY(0); transform-origin: bottom } to { transform: scaleY(1); transform-origin: bottom } }
+
+/* поле ввода */
+.assistant-compose textarea { flex: 1; min-width: 0; border: 0; background: transparent; padding: 6px; outline: 0; resize: none; font: inherit; max-height: 140px; field-sizing: content }
+.assistant-compose .send { min-width: 38px; display: grid; place-items: center }
+
+/* повестка справа */
+.assistant-card.agenda { cursor: pointer; text-align: left; width: 100%; border-left: 3px solid var(--primary-c); transition: box-shadow .15s, transform .15s }
+.assistant-card.agenda:hover { box-shadow: 0 4px 14px rgba(0, 0, 0, .08); transform: translateY(-1px) }
+.assistant-card.agenda.free { border-left-style: dashed }
+.assistant-card.agenda.past { opacity: .55 }
+.assistant-card.agenda.now { border-color: var(--primary-c); background: var(--primary-fixed); box-shadow: 0 0 0 2px rgba(0, 112, 235, .15) }
+.assistant-card.agenda.next small:first-child { color: var(--primary-c); font-weight: 600 }
+.assistant-card.agenda.sel { outline: 2px solid var(--primary-c) }
+.agenda-top { display: flex; align-items: center; justify-content: space-between; gap: 6px }
+.agenda-meta { display: flex; align-items: center; gap: 5px }
+.assistant-card.agenda.answered { border-left-color: var(--outline) }
+.answered-title { display: flex; align-items: center; gap: 6px; min-width: 0 }
+.assistant-context .empty + h2, .assistant-context .agenda + h2 { margin-top: 22px }
+.assistant-nav button > span > i { font-style: normal; width: 18px; text-align: center; flex: none }
+.assistant-nav button > span > svg { width: 16px; flex: none }
+
+/* колонки как в календаре: ширина общая, меняется разделителями */
+.assistant-layout { display: flex !important; min-height: 0 }
+.assistant-layout > .assistant-nav { width: var(--side-w, 236px); min-width: 170px; max-width: 460px; flex: none; border-right: 0 }
+.assistant-layout > .assistant-main { flex: 1 1 0; min-width: 0 }
+.assistant-layout > .assistant-context { width: var(--insp-w, 348px); min-width: 260px; max-width: 600px; flex: none; border-left: 0 }
+.assistant-nav em { font-style: normal; overflow: hidden; text-overflow: ellipsis }
+.assistant-nav .me { margin-top: 12px }
+.assistant-thread, .assistant-compose > * { width: min(100%, 860px) }
+
+/* средний экран: меню — полоса значков, повестка остаётся */
+@media (max-width: 1180px) {
+  .assistant-layout > .assistant-nav { width: 64px; min-width: 64px; padding: 12px 8px; align-items: center }
+  .assistant-layout > .assistant-nav + .splitter { display: none }
+  .assistant-nav .assistant-mini-brief, .assistant-nav .nav-title, .assistant-nav em, .assistant-utilities, .assistant-nav .me .who { display: none !important }
+  .assistant-nav button { justify-content: center; position: relative; padding: 10px 0 }
+  .assistant-nav button > span > i, .assistant-nav button > span > svg { width: 20px; font-size: 17px }
+  .assistant-nav .count { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px }
+  .assistant-nav .me { justify-content: center; border-top: 1px solid var(--line) }
+  .assistant-layout > .assistant-context { width: min(var(--insp-w, 348px), 34vw) }
+}
+/* узкий экран: лента на всю ширину, повестка ниже */
+@media (max-width: 800px) {
+  .assistant-layout { flex-direction: column }
+  .assistant-layout > .assistant-nav { width: 100%; min-width: 0; height: auto; flex-direction: row; padding: 6px 8px; border-bottom: 1px solid var(--line) }
+  .assistant-layout > .assistant-nav > div:first-child { display: flex; flex-direction: row; gap: 4px }
+  .assistant-nav button { width: auto; padding: 8px 12px }
+  .assistant-nav .me { display: none }
+  .assistant-layout > .splitter { display: none }
+  .assistant-layout > .assistant-main { flex: 1 1 auto; min-height: 260px }
+  .assistant-layout > .assistant-context { width: 100%; max-width: none; min-width: 0; max-height: 30vh; border-top: 1px solid var(--line) }
+}
+.assistant-nav .narrow-only { display: none }
+.assistant-context.inline { padding: 0; background: none; border: 0; width: auto; max-width: none; min-width: 0; overflow: visible }
+@media (max-width: 800px) {
+  .assistant-nav .narrow-only { display: flex }
+  .assistant-layout > .assistant-context { display: none }
+  .assistant-compose { padding: 8px 10px }
+  .assistant-compose > .assistant-actions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none }
+  .assistant-compose > .assistant-actions > * { flex: none }
+  .assistant-compose textarea { max-height: 90px }
+  .assistant-layout > .assistant-main { min-height: 0 }
+}

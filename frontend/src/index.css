@@ -587,3 +587,12 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
 
 .btn.danger-fill { background: #d70015; color: #fff; border-color: transparent }
 .btn.danger-fill:hover:not(:disabled) { background: #b00012 }
+.me .who small { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--on-var); line-height: 1.45 }
+.sdot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--outline) }
+.sdot.ok { background: #1e9e4a } .sdot.warn { background: #e2a400 } .sdot.err { background: var(--error) }
+.me .who b { font-size: 14px }
+/* название категории — отдельной строкой во всю ширину, цвета и кнопки под ним */
+.cat-top .cat-name { flex: 1 1 100% !important; width: 100% !important; min-width: 0 !important }
+.cat-top .colors { flex: 1 1 auto; flex-wrap: wrap }
+/* кнопки карточки не обрезаются многоточием: длинная надпись переносится */
+.acts > button { white-space: normal; text-overflow: clip; line-height: 1.2; min-height: 36px; overflow-wrap: anywhere }

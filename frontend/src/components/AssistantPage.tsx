@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, type Answer, type AssistantFeed, type AssistantMessage, type Slot, type WeekStats } from '../api'
-import { hhmm, shortDay } from '../time'
+import { api, isBank, type Answer, type AssistantFeed, type AssistantMessage, type CalEvent, type Health, type Invite, type Me, type Slot, type WeekStats } from '../api'
+import { hhmm, longDay, shortDay } from '../time'
+import { InviteCard } from './Invites'
 import { JoinLink } from './JoinLink'
+import { Dots, Loading, Skeleton } from './Loader'
+import { Avatar, MeCard } from './People'
+import type { PlanPreset } from './PlanSheet'
 import { Spark } from './icons'
 import './assistant-page.css'
 
@@ -11,62 +15,118 @@ const prompts = [
   ['Фокус-время', 'Забронируй фокус-время завтра на 1 час'],
   ['Аудит недели', 'Аудит нагрузки недели'],
 ]
-const answers = { accept: 'Принято', tentative: 'Под вопросом', decline: 'Отклонено' }
+const ANSWER_TEXT = { accept: 'принято', tentative: 'под вопросом', decline: 'отклонено' }
+const DONE_TEXT = { accept: 'Принято', tentative: 'Под вопросом', decline: 'Отклонено' }
 const time = (slot: Slot) => `${hhmm(new Date(slot.start))}–${hhmm(new Date(slot.end))}`
 const dateTime = (slot: Slot) => `${shortDay(new Date(slot.start))}, ${time(slot)}`
-const eventLink = (id: string) => `/?event=${encodeURIComponent(id)}`
+const MIN = 60_000
 
+interface Props {
+  active: boolean
+  me: Me
+  health: Health | null
+  /** Приглашения из календаря — свежее, чем в ленте: после ответа карточка сразу уходит */
+  invites: Invite[]
+  events: CalEvent[]
+  /** Встреча, открытая в панели справа */
+  selected: string | null
+  onOpenEvent: (id: string, preview?: CalEvent) => void
+  onRespond: (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }, send?: boolean) => Promise<unknown>
+  onPropose: (inv: Invite, answer: 'tentative' | 'decline') => void
+  onPlan: (p: PlanPreset) => void
+  onHide: (inv: Invite) => void
+  onRemoveCancelled: (inv: Invite) => Promise<unknown>
+  onChanged: () => void
+  onReport: (text: string, sub?: string) => void
+  onError: (e: unknown) => void
+  /** Перетаскивание разделителей колонок — те же ширины, что у колонок календаря */
+  resizing: null | 'side' | 'insp'
+  onResize: (which: 'side' | 'insp') => void
+  onResetSize: (which: 'side' | 'insp') => void
+}
+
+/** Нагрузка недели: цифры и часы по дням столбиками. */
 function Audit({ stats }: { stats: WeekStats }) {
+  const max = Math.max(1, ...stats.by_day.map(d => d.hours))
   return <div className="assistant-audit">
-    <strong>{stats.meetings_count} встреч · {stats.total_hours} ч · {stats.load_pct}% нагрузки</strong>
-    <div>{stats.by_day.map(day => <span key={day.day}>{day.day} <b>{day.hours} ч</b></span>)}</div>
+    <div className="audit-head">
+      <span><b>{stats.meetings_count}</b> встреч</span>
+      <span><b>{stats.total_hours}</b> ч на встречах</span>
+      <span><b>{stats.focus_hours}</b> ч на фокус</span>
+      <span className={stats.load_pct > 70 ? 'hot' : ''}><b>{stats.load_pct}%</b> нагрузки</span>
+    </div>
+    <div className="audit-bars">
+      {stats.by_day.map(day => <div key={day.day} className="audit-day" title={`${day.day}: ${day.hours} ч`}>
+        <b>{day.hours}</b>
+        <span><i style={{ height: `${Math.max(4, day.hours / max * 100)}%` }} className={day.hours >= 6 ? 'hot' : ''} /></span>
+        <small>{day.day}</small>
+      </div>)}
+    </div>
   </div>
 }
 
-function DraftCard({ message, busy, onCommit }: {
+function DraftCard({ message, busy, onCommit, onEdit, onOpen }: {
   message: Extract<AssistantMessage, { kind: 'draft' }>
   busy: boolean
   onCommit: (id: number, slot: number) => void
+  onEdit: (slot: number) => void
+  onOpen: (id: string) => void
 }) {
   const [selected, select] = useState(0)
   const draft = message.payload
+  const slot = draft.slots[selected]
+  const other = draft.slots.length > 1 ? (selected + 1) % draft.slots.length : -1
   return <div className="assistant-card draft">
     <h3>{draft.subject}</h3>
-    <p>{draft.duration} мин · {draft.attendees.length ? 'Встреча' : 'Личный блок'}{draft.online && ' · Jazz'}</p>
+    <p className="draft-when">
+      {slot ? <>{longDay(new Date(slot.start))} · {time(slot)}</> : 'Окна не нашлось'} ({draft.duration} мин)
+      {!!draft.attendees.length && slot && <span className="ok"> · ✓ Все свободны</span>}
+    </p>
     {!!draft.attendees.length && <div className="assistant-actions">
-      {draft.attendees.map(person => <span className="assistant-chip" key={person.email} title={person.email}>
-        {person.name}{person.tz && ` · ${person.tz}`}
+      {draft.attendees.map(person => <span className="assistant-person" key={person.email} title={person.email}>
+        <Avatar p={person} size={22} />{person.name || person.email}{person.tz && <small> ({person.tz})</small>}
       </span>)}
     </div>}
-    {draft.committed ? <div className="assistant-actions">
+    {(slot?.room_name || draft.online) && <div className="assistant-actions">
+      {slot?.room_name && <span className="assistant-room">🏢 {slot.room_name} <small>(свободна)</small></span>}
+      {draft.online && <span className="join j-jazz">Видеовстреча Jazz</span>}
+    </div>}
+    {draft.committed ? <div className="assistant-actions draft-done">
       <strong>✓ Добавлено в календарь{draft.committed_slot && ` · ${dateTime(draft.committed_slot)}`}</strong>
-      {draft.event_id && <a className="link" href={eventLink(draft.event_id)} target="_blank" rel="noopener">Открыть</a>}
+      {draft.event_id && <button className="link" onClick={() => onOpen(draft.event_id!)}>Открыть встречу</button>}
     </div> : <>
-      <fieldset disabled={busy}>
-        <legend>Время встречи</legend>
-        {draft.slots.map((slot, index) => <label key={slot.start} className="assistant-slot">
-          <input type="radio" name={`draft-${message.id}`} checked={selected === index} onChange={() => select(index)} />
-          {dateTime(slot)}{slot.room_name && ` · ${slot.room_name}`}
-        </label>)}
-      </fieldset>
-      <button className="btn primary" disabled={busy || !draft.slots[selected]} onClick={() => onCommit(message.id, selected)}>
-        {draft.attendees.length ? 'Отправить приглашение' : 'Добавить в календарь'}
-      </button>
+      {draft.slots.length > 1 && <div className="assistant-slots" role="radiogroup" aria-label="Время встречи">
+        {draft.slots.map((s, index) => <button key={s.start} role="radio" aria-checked={selected === index} disabled={busy}
+          className={`slot-chip${selected === index ? ' on' : ''}`} onClick={() => select(index)}>
+          {dateTime(s)}{s.room_name && <small> · {s.room_name}</small>}
+        </button>)}
+      </div>}
+      <div className="assistant-actions draft-foot">
+        <button className="btn primary" disabled={busy || !slot} onClick={() => onCommit(message.id, selected)}>
+          {busy ? <Dots size={5} count={3} /> : draft.attendees.length ? 'Подтвердить и отправить' : 'Добавить в календарь'}
+        </button>
+        {other >= 0 && <button className="btn" disabled={busy} onClick={() => select(other)}>
+          Другой слот: {hhmm(new Date(draft.slots[other].start))}
+        </button>}
+        <button className="link" disabled={busy} onClick={() => onEdit(selected)}>Изменить…</button>
+      </div>
     </>}
   </div>
 }
 
-export function AssistantPage({ active }: { active: boolean }) {
+export function AssistantPage(p: Props) {
+  const { active } = p
   const [feed, setFeed] = useState<AssistantFeed>()
   const [text, setText] = useState('')
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
-  const [section, setSection] = useState<'chat' | 'invites' | 'audit'>('chat')
-  const [connection, setConnection] = useState<{ name: string; fake: boolean; model: boolean }>()
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [section, setSection] = useState<'chat' | 'invites' | 'audit' | 'agenda'>('chat')
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const request = useRef(false)
   const scrollOnReply = useRef(false)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t) }, [])
 
   const perform = async (label: string, action: () => Promise<void>) => {
     if (request.current) return
@@ -83,151 +143,214 @@ export function AssistantPage({ active }: { active: boolean }) {
     }
   }
 
-  const refresh = () => perform('Обновляю ленту…', async () => setFeed(await api.assistantFeed()))
+  const refresh = () => perform('refresh', async () => setFeed(await api.assistantFeed()))
   useEffect(() => {
     if (!active) return
     void refresh()
-    Promise.all([api.me(), api.llmCheck()]).then(([me, llm]) => {
-      setConnection({ name: me.name || me.email, fake: me.fake, model: llm.ready })
-    }).catch(() => {})
-  }, [active])
+  }, [active]) // eslint-disable-line react-hooks/exhaustive-deps
+  // календарь изменился (ответ, новая встреча) — лента следует за ним без кнопки «Обновить»
+  const invKey = p.invites.map(i => i.id + i.status).join()
+  useEffect(() => { if (active && feed) api.assistantFeed().then(setFeed).catch(() => {}) }, [invKey]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (scrollOnReply.current && section === 'chat') {
-      endRef.current?.scrollIntoView({ block: 'nearest' })
+      endRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
       scrollOnReply.current = false
     }
-  }, [feed, section])
+  }, [feed, section, pending])
 
   const prompt = (value: string) => {
     setSection('chat')
     setText(value)
-    inputRef.current?.focus()
+    requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.setSelectionRange(value.length, value.length) })
   }
 
   const send = () => {
     const message = text.trim()
-    if (!message) return
-    endRef.current?.scrollIntoView({ block: 'nearest' })
-    void perform('Готовлю ответ…', async () => {
-      const result = await api.assistantChat(message)
-      scrollOnReply.current = true
-      setFeed(current => current && { ...current, messages: [...current.messages, result.user, result.reply] })
-      setText(current => current.trim() === message ? '' : current)
+    if (!message || request.current) return
+    setText('')
+    scrollOnReply.current = true
+    // сообщение видно сразу, пока ассистент думает
+    setFeed(current => current && { ...current, messages: [...current.messages, { id: -1, role: 'user', kind: 'text', text: message, payload: {} }] })
+    void perform('chat', async () => {
+      try {
+        const result = await api.assistantChat(message)
+        scrollOnReply.current = true
+        setFeed(current => current && { ...current, messages: [...current.messages.filter(m => m.id !== -1), result.user, result.reply] })
+      } catch (e) {
+        setFeed(current => current && { ...current, messages: current.messages.filter(m => m.id !== -1) })
+        setText(message)
+        throw e
+      }
     })
   }
 
-  const updateCalendar = async () => {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel('meetbot')
-      channel.postMessage('changed')
-      channel.close()
-    }
-    setFeed(await api.assistantFeed())
-  }
-
-  const commit = (id: number, slot: number) => void perform('Добавляю встречу…', async () => {
+  const commit = (id: number, slot: number) => void perform('commit', async () => {
     const result = await api.assistantCommit(id, slot)
     setFeed(current => current && { ...current, messages: current.messages.map(m => m.id === id ? result.message : m) })
-    await updateCalendar()
+    const d = result.message.kind === 'draft' ? result.message.payload : null
+    if (d) p.onReport(d.attendees.length ? `Приглашение «${d.subject}» отправлено` : `Событие «${d.subject}» создано`,
+      d.committed_slot ? dateTime(d.committed_slot) : undefined)
+    p.onChanged()
   })
-
-  const respond = (id: number, answer: Answer, proposed?: Slot) => void perform('Сохраняю ответ…', async () => {
-    await api.respond(id, { answer, proposed_start: proposed?.start, proposed_end: proposed?.end })
-    setFeed(current => {
-      if (!current) return current
-      const invites = { ...current.invites }
-      delete invites[id]
-      return { ...current, invites, open_count: Object.keys(invites).length }
+  const editDraft = (m: Extract<AssistantMessage, { kind: 'draft' }>, slot: number) => {
+    const d = m.payload, s = d.slots[slot]
+    p.onPlan({
+      subject: d.subject, duration: d.duration,
+      people: d.attendees.map(a => ({ email: a.email, name: a.name || a.email })),
+      ...(s ? { manualSlot: { start: new Date(s.start), end: new Date(s.end) } } : { from: new Date(), days: 7 }),
     })
-    await updateCalendar()
-  })
-
-  const inviteCard = (id: number) => {
-    const inv = feed?.invites[id]
-    if (!inv) return null
-    const proposed = inv.suggested_slot
-    return <article className="assistant-card" key={id}>
-      <div className="assistant-actions">
-        <span className={`assistant-chip${inv.conflicts?.length ? ' conflict' : ''}`}>
-          {inv.conflicts?.length ? 'Пересечение в календаре' : 'Приглашение'}
-        </span>
-        {inv.category && <span className="assistant-chip">{inv.category}</span>}
-        {inv.online && <JoinLink link={inv.online} />}
-      </div>
-      <h3>{inv.subject || 'Без темы'}</h3>
-      <p>{inv.start && inv.end && dateTime({ start: inv.start, end: inv.end })} · {inv.organizer_name || inv.organizer || inv.sender_name}</p>
-      {inv.summary && <blockquote><strong>Саммари приглашения</strong><br />{inv.summary}</blockquote>}
-      {!!inv.conflicts?.length && <p>Пересекается с {inv.conflicts.map(c => `«${c.subject}»`).join(', ')}</p>}
-      <div className="assistant-actions">
-        <button className="btn primary" disabled={!!pending} onClick={() => respond(id, 'accept')}>Принять</button>
-        {proposed && inv.allow_new_time !== false && <button className="btn" disabled={!!pending}
-          onClick={() => respond(id, 'decline', proposed)}>Предложить {dateTime(proposed)}</button>}
-        <button className="btn" disabled={!!pending} onClick={() => respond(id, 'tentative')}>Под вопросом</button>
-        <button className="btn" disabled={!!pending} onClick={() => respond(id, 'decline')}>Отклонить</button>
-        {inv.calendar_id && <a className="link" href={eventLink(inv.calendar_id)} target="_blank" rel="noopener">Подробнее</a>}
-      </div>
-    </article>
   }
+
+  // приглашения: состояние — свежее из календаря, саммари — из ленты
+  const live = new Map(p.invites.map(i => [i.id, i]))
+  const inviteOf = (id: number) => {
+    const fromFeed = feed?.invites[id]
+    const fresh = live.get(id)
+    if (fresh?.status === 'done' || (!fresh && !fromFeed)) return null
+    return { inv: { ...fromFeed, ...fresh } as Invite, summary: fromFeed?.summary }
+  }
+  const openInvites = p.invites.filter(i => i.status !== 'done' && i.kind === 'request')
+  const inviteCard = (id: number) => {
+    const found = inviteOf(id)
+    if (!found) return null
+    const { inv, summary } = found
+    return <InviteCard key={id} inv={inv} events={p.events} me={p.me.email} open onExpand={() => {}}
+      extra={summary && <blockquote className="assistant-summary"><Spark /><span><b>Саммари приглашения</b>{summary}</span></blockquote>}
+      onPropose={p.onPropose} onHide={p.onHide} onRemoveCancelled={p.onRemoveCancelled} onError={p.onError}
+      onOpen={i => i.calendar_id && p.onOpenEvent(i.calendar_id)}
+      onRespond={(i, answer, message, slot, sendReply) => p.onRespond(i, answer, message, slot, sendReply).then(() => {
+        p.onReport(`${DONE_TEXT[answer]}: «${i.subject}»`,
+          sendReply === false ? 'без ответа организатору' : slot ? `предложено ${dateTime(slot)}` : undefined)
+      })} />
+  }
+
+  // повестка: что идёт сейчас и что следующее
+  const agenda = feed?.agenda ?? []
+  const current = agenda.find(a => a.kind === 'event' && Date.parse(a.start) <= now && Date.parse(a.end) > now)
+  const next = agenda.find(a => a.kind === 'event' && Date.parse(a.start) > now)
+  const answered = p.invites.filter(i => i.answered && Date.parse(i.answered.at) > now - 2 * 86400_000)
+    .sort((a, b) => Date.parse(b.answered!.at) - Date.parse(a.answered!.at)).slice(0, 6)
+  const freeSlot = (s: Slot) => p.onPlan({ manualSlot: { start: new Date(s.start), end: new Date(Math.min(Date.parse(s.end), Date.parse(s.start) + 60 * MIN)) } })
+
+  const context = <>
+        <h2>Повестка сегодня</h2>
+        {!feed && <Skeleton lines={5} />}
+        {feed && !agenda.length && <div className="empty">Сегодня в повестке ничего нет.</div>}
+        {agenda.map((item, index) => {
+          if (item.kind === 'free') return <button key={`f${item.start}`} className="assistant-card agenda free" onClick={() => freeSlot(item)}
+            title="Запланировать в это окно">
+            <small>{time(item)}</small><strong>Свободное окно</strong>
+          </button>
+          const ev = item.event
+          const past = Date.parse(item.end) <= now
+          const color = ev.color ?? (isBank(ev) ? 'var(--outline)' : undefined)
+          const place = ev.location && ev.location !== ev.online?.label ? ev.location.replace(` · ${ev.online?.label}`, '') : ''
+          return <div key={`${item.start}-${index}`} role="button" tabIndex={0}
+            className={['assistant-card agenda', item === current && 'now', item === next && 'next', past && 'past', p.selected === ev.id && 'sel'].filter(Boolean).join(' ')}
+            style={color ? { borderLeftColor: color } : undefined}
+            onClick={() => ev.id && p.onOpenEvent(ev.id, ev)}
+            onKeyDown={e => { if (e.key === 'Enter' && ev.id) p.onOpenEvent(ev.id, ev) }}>
+            <div className="agenda-top">
+              <small>{time(item)}{item === current ? ' · идёт сейчас'
+                : item === next ? ` · через ${Math.max(1, Math.round((Date.parse(item.start) - now) / MIN))} мин` : ''}</small>
+              {ev.online && <JoinLink link={ev.online} />}
+            </div>
+            <strong>{ev.subject || 'Без темы'}</strong>
+            {(place || ev.category) && <small className="agenda-meta">
+              {ev.category && <i className="cdot" style={{ background: ev.color ?? undefined }} />}
+              {[ev.category, place].filter(Boolean).join(' · ')}</small>}
+          </div>
+        })}
+        <h2>Из почты и авто-ответы</h2>
+        {!answered.length && <div className="empty">Ответов пока нет.</div>}
+        {answered.map(inv => <button key={inv.id} className="assistant-card agenda answered" onClick={() => inv.calendar_id && p.onOpenEvent(inv.calendar_id)}>
+          <span className="answered-title"><i className="cdot" style={{ background: inv.category_color ?? 'var(--outline)' }} /><strong>{inv.subject}</strong></span>
+          <small>✓ {ANSWER_TEXT[inv.answered!.answer]}{inv.answered!.sent === false ? ' без ответа' : ''}
+            {inv.answered!.by === 'auto' ? ` · правило «${inv.category ?? 'категории'}»` : ''} · {hhmm(new Date(inv.answered!.at))}</small>
+        </button>)}
+  </>
 
   return <div className="assistant-page">
     <div className="assistant-layout">
       <nav className="assistant-nav" aria-label="Разделы ассистента">
         <div>
-          {feed && <div className="assistant-card assistant-mini-brief">
+          {feed ? <div className="assistant-card assistant-mini-brief">
             <strong>Сегодня · {feed.briefing.date_label}</strong>
-            <small>Встреч: {feed.briefing.meetings} · конфликтов: {feed.briefing.conflicts}</small>
-            {feed.briefing.free_window && <small>Окно {feed.briefing.free_window.label}</small>}
-          </div>}
-          <button className={section === 'chat' ? 'active' : ''} onClick={() => setSection('chat')}>Лента ассистента</button>
-          <button className={section === 'invites' ? 'active' : ''} onClick={() => setSection('invites')}>
-            Приглашения {feed?.open_count ? <span className="assistant-chip">{feed.open_count}</span> : null}
+            <small>{feed.briefing.meetings} встр.{feed.briefing.conflicts > 0 && <> · <span className="bad">{feed.briefing.conflicts} конфл.</span></>}</small>
+            {feed.briefing.free_window && <button className="link" onClick={() => freeSlot(feed.briefing.free_window!)}
+              title="Запланировать в это окно">Окно {feed.briefing.free_window.label}</button>}
+          </div> : <div className="assistant-card assistant-mini-brief"><Skeleton lines={3} /></div>}
+          <small className="nav-title">Потоки и сценарии</small>
+          <button className={section === 'chat' ? 'active' : ''} onClick={() => setSection('chat')}>
+            <span title="Лента ассистента"><Spark /><em>Лента ассистента</em></span>{openInvites.length > 0 && <b className="count">{openInvites.length}</b>}
           </button>
-          <button className={section === 'audit' ? 'active' : ''} onClick={() => setSection('audit')}>Аудит нагрузки недели</button>
-          <button onClick={() => prompt(prompts[2][1])}>Фокус-время</button>
+          <button className={section === 'invites' ? 'active' : ''} onClick={() => setSection('invites')}>
+            <span title="Приглашения"><i>✉️</i><em>Приглашения</em></span>{openInvites.length > 0 && <b className="count muted">{openInvites.length}</b>}
+          </button>
+          <button className={section === 'audit' ? 'active' : ''} onClick={() => setSection('audit')}><span title="Аудит нагрузки недели"><i>📊</i><em>Аудит нагрузки недели</em></span></button>
+          <button className={`narrow-only${section === 'agenda' ? ' active' : ''}`} onClick={() => setSection('agenda')}>
+            <span title="Повестка сегодня"><i>📅</i><em>Повестка</em></span></button>
+          <button onClick={() => prompt(prompts[2][1])}><span title="Защита фокус-времени"><i>🛡️</i><em>Защита фокус-времени</em></span></button>
         </div>
         <div className="assistant-utilities">
-        <button className="btn" onClick={refresh} disabled={!!pending}>Обновить</button>
-        <button className="btn" disabled={!!pending || !feed?.messages.some(m => m.role === 'user')}
-          onClick={() => {
-            if (window.confirm('Очистить историю чата и черновики?')) {
-              void perform('Очищаю чат…', async () => setFeed(await api.assistantClear()))
-            }
-          }}>Очистить чат</button>
+          <button className="link" onClick={refresh} disabled={!!pending}>Обновить ленту</button>
+          <button className="link muted" disabled={!!pending || !feed?.messages.some(m => m.role === 'user')}
+            onClick={() => {
+              if (window.confirm('Очистить историю чата и черновики?')) {
+                void perform('clear', async () => setFeed(await api.assistantClear()))
+              }
+            }}>Очистить чат</button>
         </div>
-        {connection && <div className="assistant-profile">
-          <strong>{connection.name}</strong>
-          <small>{connection.fake ? 'Тестовый календарь' : 'Exchange'} · {connection.model ? 'GigaCode подключён' : 'GigaCode недоступен'}</small>
-        </div>}
+        <MeCard email={p.me.email} name={p.me.name} fake={p.me.fake} health={p.health} />
       </nav>
+      <div className={`splitter${p.resizing === 'side' ? ' active' : ''}`} onMouseDown={() => p.onResize('side')}
+        onDoubleClick={() => p.onResetSize('side')} title="Потяните, чтобы изменить ширину (двойной клик — сброс)" />
       <main className="assistant-main">
         <div className="assistant-feed">
           <div className="assistant-thread">
+            {!feed && <Loading kind="calendar" />}
             {feed && section === 'chat' && <>
               <div className="assistant-message">
                 <span className="assistant-avatar"><Spark /></span>
-                <div className="assistant-brief"><small>{feed.briefing.date_label}</small><p>{feed.briefing.text}</p></div>
+                <div className="assistant-brief">
+                  <small>{feed.briefing.date_label}</small>
+                  <p>{feed.briefing.text}</p>
+                  {feed.briefing.free_window && <div className="assistant-actions">
+                    <button className="assistant-chip" onClick={() => freeSlot(feed.briefing.free_window!)}>
+                      Запланировать в окно {feed.briefing.free_window.label}</button>
+                    <button className="assistant-chip" onClick={() => prompt('Забронируй фокус-время сегодня в ' + hhmm(new Date(feed.briefing.free_window!.start)))}>
+                      Забронировать фокус-время</button>
+                  </div>}
+                </div>
               </div>
               {feed.messages.map(message => {
-                if (message.kind === 'invite' && !feed.invites[message.payload.invite_id]) return null
-                if (message.role === 'user') return <div className="assistant-user" key={message.id}>{message.text}</div>
-                return <div className="assistant-message" key={message.id}>
-                  <span className="assistant-avatar"><Spark /></span>
+                if (message.kind === 'invite' && !inviteOf(message.payload.invite_id)) return null
+                if (message.role === 'user') return <div className={`assistant-user${message.id === -1 ? ' sending' : ''}`} key={message.id}>{message.text}</div>
+                return <div className={`assistant-message${message.kind === 'invite' ? ' invite' : ''}`} key={message.id}>
+                  <span className="assistant-avatar">{message.kind === 'invite' ? '✉️' : <Spark />}</span>
                   <div className="assistant-message-content">
                     {message.kind === 'invite' ? inviteCard(message.payload.invite_id) : <>
                       <p className="assistant-text">{message.text}</p>
-                      {message.kind === 'draft' && <DraftCard message={message} busy={!!pending} onCommit={commit} />}
+                      {message.kind === 'draft' && <DraftCard message={message} busy={pending === 'commit'} onCommit={commit}
+                        onEdit={slot => editDraft(message, slot)} onOpen={id => p.onOpenEvent(id)} />}
                       {message.kind === 'audit' && <Audit stats={message.payload} />}
                     </>}
                   </div>
                 </div>
               })}
+              {pending === 'chat' && <div className="assistant-message typing">
+                <span className="assistant-avatar"><Spark /></span>
+                <div className="assistant-typing"><Loading kind="slots" inline /></div>
+              </div>}
             </>}
             {feed && section === 'invites' && <>
-              <h2>Приглашения</h2>
-              {feed.open_count ? Object.values(feed.invites).map(inv => inviteCard(inv.id)) : <p>Нет приглашений, ожидающих ответа.</p>}
+              <h2>Приглашения{openInvites.length ? ` · ${openInvites.length}` : ''}</h2>
+              {openInvites.length ? openInvites.map(inv => inviteCard(inv.id))
+                : <div className="empty">Нет приглашений, ожидающих ответа.<br />Ассистент проверяет почту в фоне.</div>}
             </>}
             {feed && section === 'audit' && <><h2>Аудит нагрузки недели</h2><Audit stats={feed.week_stats} /></>}
-            {pending && <p className="assistant-status" role="status">{pending}</p>}
+            {section === 'agenda' && <div className="assistant-context inline">{context}</div>}
+            {pending === 'refresh' && feed && <Loading kind="calendar" inline className="assistant-status" />}
             {error && <p className="assistant-error" role="alert">{error}</p>}
             <div ref={endRef} />
           </div>
@@ -237,32 +360,19 @@ export function AssistantPage({ active }: { active: boolean }) {
             {prompts.map(([label, value]) => <button key={label} type="button" className="assistant-chip" onClick={() => prompt(value)}>{label}</button>)}
           </div>
           <form onSubmit={e => { e.preventDefault(); send() }}>
-            <input ref={inputRef} aria-label="Сообщение ассистенту" placeholder="Напишите ассистенту…" maxLength={2000}
-              value={text} onChange={e => setText(e.target.value)} />
-            <button type="submit" className="btn primary" disabled={!feed || !!pending || !text.trim()} aria-label="Отправить">↑</button>
+            <textarea ref={inputRef} rows={1} aria-label="Сообщение ассистенту" maxLength={2000}
+              placeholder="Напишите ассистенту: создать или перенести встречу, спросить по календарю…"
+              value={text} onChange={e => setText(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} />
+            <button type="submit" className="btn primary send" disabled={!feed || !!pending || !text.trim()} aria-label="Отправить">
+              {pending === 'chat' ? <Dots size={4} count={3} /> : '↑'}</button>
           </form>
         </div>}
       </main>
+      <div className={`splitter${p.resizing === 'insp' ? ' active' : ''}`} onMouseDown={() => p.onResize('insp')}
+        onDoubleClick={() => p.onResetSize('insp')} title="Потяните, чтобы изменить ширину (двойной клик — сброс)" />
       <aside className="assistant-context">
-        {feed && <>
-          <h2>Повестка сегодня</h2>
-          {!feed.agenda.length && <p>Сегодня в повестке ничего нет.</p>}
-          {feed.agenda.map((item, index) => <div className={`assistant-card agenda ${item.kind}`} key={`${item.start}-${index}`}>
-            <small>{time(item)}</small>
-            {item.kind === 'free' ? <strong>Свободное окно</strong> : <>
-              {item.event.id
-                ? <a href={eventLink(item.event.id)} target="_blank" rel="noopener">{item.event.subject || 'Без темы'}</a>
-                : <strong>{item.event.subject || 'Без темы'}</strong>}
-              {item.event.online && <JoinLink link={item.event.online} />}
-            </>}
-          </div>)}
-          <h2>Последние ответы</h2>
-          {feed.auto_actions.filter(inv => inv.answered).map(inv => <div className="assistant-card agenda" key={inv.id}>
-            <strong>{inv.subject}</strong>
-            <small>{inv.answered && answers[inv.answered.answer]}{inv.answered?.by === 'auto' ? ' · автоматически' : ''}</small>
-          </div>)}
-          {!feed.auto_actions.some(inv => inv.answered) && <p>Ответов пока нет.</p>}
-        </>}
+        {context}
       </aside>
     </div>
   </div>

@@ -91,7 +91,7 @@
   .work.with-side > .side,.work.with-inbox > .insp,.work > .panel:not(.max) { width:100%!important; max-width:100%; height:100%; overflow-y:auto }
   .work.editing > main,.work.with-inbox > main,.work.with-side > main,.work > .splitter,.work.with-side > .side + .splitter,.panel-resizer { display:none }
   .work main.cal-main { min-height:0; overflow-x:auto }
-  .cal-main:has(.days > :nth-child(6)) > :is(.days,.allday,.grid) { min-width:660px }
+  .cal-main:has(.days > :nth-child(6)):not(:has(.month)) > :is(.days,.allday,.grid) { min-width:660px }
   .cal-main:has(.days > :nth-child(8)) > :is(.days,.allday,.grid) { min-width:880px }
   .p-foot { padding:10px }
 }

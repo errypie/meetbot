@@ -17,7 +17,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import assistant as assistant_mod
 from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
-from .exchange import CalendarError
+from .exchange import CalendarError, NotFound
 from .llm import BACKENDS, LLMError
 from .slots import parse_iso
 from .worker import Worker, hint_for
@@ -148,6 +148,8 @@ class Handler(BaseHTTPRequestHandler):
             if e.hint:
                 err["hint"] = e.hint
             self._json({"error": err}, e.status)
+        except NotFound as e:
+            self._json({"error": {"message": str(e), "code": "not_found"}}, 404)
         except CalendarError as e:
             self._json({"error": {"message": str(e), "code": "exchange_error",
                                   "hint": hint_for("exchange", str(e))}}, 502)

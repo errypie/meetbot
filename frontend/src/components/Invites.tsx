@@ -30,7 +30,14 @@ const when = (i: Invite) => {
   return i.all_day ? shortDay(s) : `${shortDay(s)}, ${range(s, e)}`
 }
 
-function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' | 'onRefresh' | 'loaded'> & { inv: Invite; open: boolean; onExpand: () => void }) {
+export type InviteCardProps = Omit<Props, 'invites' | 'onRefresh' | 'loaded'> & {
+  inv: Invite; open: boolean; onExpand: () => void
+  /** что показать под заголовком — в ленте ассистента это саммари приглашения */
+  extra?: React.ReactNode
+}
+
+/** Карточка приглашения — одна и та же в колонке календаря и в ленте ассистента. */
+export function InviteCard({ inv, events, me, open, onExpand, extra, ...p }: InviteCardProps) {
   const [detail, setDetail] = useState<InviteDetail>()
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [replying, setReplying] = useState(false)
@@ -91,6 +98,7 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         <p className="meta">{inv.sender_name || inv.sender} · {when(inv)}{inv.location && inv.location !== inv.online?.label ? ` · ${inv.location}` : ''}
           {inv.online && <> · <JoinLink link={inv.online} /></>}</p>
       </div>
+      {extra}
       <div className="card-row">
         {inv.category && <span className="cat-pill" style={{ background: `${inv.category_color}22`, color: inv.category_color ?? undefined, borderColor: `${inv.category_color}55` }}
           title={inv.category_reason ?? ''}>{inv.category}</span>}
@@ -172,13 +180,13 @@ export function Invites({ invites, onRefresh, loaded = true, reminder, sync, ...
       {reminder}
       {sync && <small role="status">{sync}</small>}
       <div className="head">
-        <h2>Приглашения{open.length ? ` · ${fresh ? `${fresh} нов.` : open.length}` : ''}</h2>
+        <h2>Приглашения{open.length ? ` · ${open.length}${fresh ? `, ${fresh} нов.` : ''}` : ''}</h2>
         <button className="link" onClick={onRefresh} title="Проверить почту сейчас">Обновить</button>
       </div>
       {!loaded && <Loading kind="invites" />}
       {loaded && open.length === 0 && <div className="empty">Новых приглашений нет.<br />Ассистент проверяет почту в фоне.</div>}
       {open.map((inv, idx) => (
-        <Card key={inv.id} inv={inv} {...p} open={isOpen(inv, idx)}
+        <InviteCard key={inv.id} inv={inv} {...p} open={isOpen(inv, idx)}
           onExpand={() => setExpanded(new Set([...(expanded.size ? expanded : new Set(open.slice(0, 2).map(i => i.id))), inv.id]))} />
       ))}
       {auto.length > 0 && (

@@ -349,10 +349,11 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
         <div className="row" style={{ marginBottom: 8 }}>
           <h4 style={{ margin: 0 }}>Время {loading && <Loading kind="slots" inline />}</h4>
           <span className="note" />
-          <div className="seg">
-            {people.length > 0 && <button className={!useManual ? 'on' : ''} onClick={() => setUseManual(false)}>Автоподбор</button>}
-            <button className={useManual || !people.length ? 'on' : ''} onClick={() => setUseManual(true)}>Выбрать вручную</button>
-          </div>
+          {/* без участников подбирать нечего — переключатель из одной кнопки не показываем */}
+          {people.length > 0 && <div className="seg">
+            <button className={!useManual ? 'on' : ''} onClick={() => setUseManual(false)}>Автоподбор</button>
+            <button className={useManual ? 'on' : ''} onClick={() => setUseManual(true)}>Выбрать вручную</button>
+          </div>}
         </div>
         {!useManual && people.length > 0 ? (
           slots && !slots.length && !loading ? (

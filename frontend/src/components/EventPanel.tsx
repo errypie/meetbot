@@ -41,6 +41,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   onError: (e: unknown) => void
 }) {
   const [d, setD] = useState<EventDetail>()
+  const [gone, setGone] = useState('')  // встречу не загрузить (удалена, нет доступа) — вместо вечной «загрузки»
   const [busy, setBusy] = useState(false)
   const [comment, setComment] = useState('')
   const [showComment, setShowComment] = useState(false)
@@ -63,8 +64,9 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   const [edCats, setEdCats] = useState('')
 
   useEffect(() => {
-    setD(undefined); setEditing(false); setDeleting(false); setShowComment(false); setScope('occurrence')
-    api.event(eventId).then(x => { setD(x); if (solo) document.title = `${x.subject || '(без темы)'} — meetbot` }).catch(onError)
+    setD(undefined); setGone(''); setEditing(false); setDeleting(false); setShowComment(false); setScope('occurrence')
+    api.event(eventId).then(x => { setD(x); if (solo) document.title = `${x.subject || '(без темы)'} — meetbot` })
+      .catch(e => { if (preview) onError(e); else setGone(e?.message || String(e)) })
   }, [eventId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setComment(invite?.decision?.message ?? '') }, [invite?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -127,10 +129,15 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   }
 
   if (!ev) {
-    return <Panel title="Встреча" solo={solo} onClose={onClose}><Loading kind="event" /><Skeleton lines={5} /></Panel>
+    return <Panel title="Встреча" solo={solo} onClose={onClose}>
+      {gone ? <div className="empty">{gone}</div> : <><Loading kind="event" /><Skeleton lines={5} /></>}
+    </Panel>
   }
 
   const s = new Date(ev.start), e = new Date(ev.end)
+  // «К32 · 512 · Jazz» → «К32 · 512»: про Jazz и так говорит зелёная кнопка выше
+  const place = ev.online && ev.location.endsWith(` · ${ev.online.label}`)
+    ? ev.location.slice(0, -(ev.online.label.length + 3)) : ev.location === ev.online?.label ? '' : ev.location
   const organizer = ev.organizer || ev.organizer_name ? { email: ev.organizer || ev.organizer_name, name: ev.organizer_name } : null
   const dec = invite?.decision
   const color = ev.color ?? invite?.category_color
@@ -254,7 +261,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
               <div className="ep-row"><span className="ic" /><div><JoinLink link={ev.online} big text={`Подключиться к ${ev.online.label}`} />
                 <small className="why join-url">{ev.online.url}</small></div></div>
             )}
-            {ev.location && ev.location !== ev.online?.label && <div className="ep-row"><span className="ic"><PinIco /></span><div>{ev.location}</div></div>}
+            {place && <div className="ep-row"><span className="ic"><PinIco /></span><div>{place}</div></div>}
             <div className="ep-row"><span className="ic"><TagIco /></span><div className="ep-badges">
               {ev.free_busy && <span className="pill neutral">{FB_LABELS[ev.free_busy] ?? ev.free_busy}</span>}
               {ev.private && <span className="pill warn"><LockIco size={12} /> Личное</span>}
