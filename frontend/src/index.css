@@ -612,3 +612,34 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
   position: absolute; top: 0; bottom: 0; left: -3px; width: 6px; cursor: col-resize; z-index: 45;
 }
 .panel-resizer:hover, .panel-resizer.active { background: var(--primary-c) }
+
+/* Попап ответа организатору (как в mail-tools) */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 95; background: rgba(15, 20, 32, .38); backdrop-filter: blur(3px);
+  display: grid; place-items: center; padding: 16px; animation: fade-in .12s ease-out;
+}
+.modal-card {
+  width: min(560px, 100%); background: #fff; border-radius: 14px; border: 1px solid var(--line);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .22), 0 4px 12px rgba(0, 0, 0, .08);
+  display: flex; flex-direction: column; overflow: hidden; cursor: default;
+}
+.modal-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 16px 16px 12px 20px; border-bottom: 1px solid var(--line);
+}
+.modal-head h3 { font-size: 16px; font-weight: 600; margin-bottom: 2px }
+.modal-head small { display: block; font-size: 12.5px; color: var(--on-var) }
+.modal-head .icon-btn { font-size: 19px; line-height: 1 }
+.modal-body { padding: 16px 20px }
+.modal-body textarea {
+  width: 100%; min-height: 120px; border-radius: 10px; border: 1px solid var(--ov);
+  padding: 10px 12px; font: inherit; line-height: 1.45; resize: vertical; outline: none; background: var(--lowest);
+}
+.modal-body textarea:focus { border-color: var(--primary-c); box-shadow: 0 0 0 3px rgba(0, 112, 235, .14) }
+.modal-foot {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface);
+}
+.modal-foot .note { margin-right: auto }
+.btn.danger-fill { background: #d70015; color: #fff; border-color: transparent }
+.btn.danger-fill:hover:not(:disabled) { background: #b00012 }

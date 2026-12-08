@@ -5,6 +5,7 @@ import { DocFrame } from './DocFrame'
 import { JoinLink } from './JoinLink'
 import { BellIco, CheckIco, ClockIco, LockIco, PaperclipIco, PinIco, Spark, TagIco } from './icons'
 import { Panel } from './Panel'
+import { ReplyModal } from './ReplyModal'
 import { Loading, Skeleton } from './Loader'
 import { Avatar, PeopleBlock, RESP_TEXT } from './People'
 
@@ -113,12 +114,13 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
       .catch(onError).finally(() => setBusy(false))
   }
 
-  const answer = (a: Answer, sendReply = true, slot?: { start: string; end: string } | null) => {
+  const answer = (a: Answer, sendReply = true, slot?: { start: string; end: string } | null, msgOverride?: string) => {
     if (!ev) return
     setBusy(true)
+    const msg = (msgOverride !== undefined ? msgOverride : comment).trim() || undefined
     const p = invite && invite.status !== 'done' && scope === 'occurrence'
-      ? onRespond(invite, a, sendReply ? comment.trim() || undefined : undefined, sendReply ? slot ?? undefined : undefined, sendReply)
-      : onRespondEvent(eventId, ev.subject, a, sendReply ? comment.trim() || undefined : undefined, sendReply, scope)
+      ? onRespond(invite, a, sendReply ? msg : undefined, sendReply ? slot ?? undefined : undefined, sendReply)
+      : onRespondEvent(eventId, ev.subject, a, sendReply ? msg : undefined, sendReply, scope)
     p.finally(() => setBusy(false))
   }
 
@@ -166,14 +168,9 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   ) : canAnswer ? (
     <>
       {scopeSwitch}
-      {showComment && (
-        <textarea autoFocus rows={2} placeholder={`Комментарий для ${ev.organizer_name || ev.organizer || 'организатора'}`}
-          value={comment} onChange={x => setComment(x.target.value)} />
-      )}
       <div className="row wrap">
-        <button className="btn ghost" style={{ marginRight: 'auto', paddingLeft: 6, paddingRight: 6 }}
-          onClick={() => setShowComment(v => !v)}>
-          {showComment ? 'Скрыть комментарий' : comment.trim() ? 'Изменить ответ…' : 'Написать ответ…'}
+        <button className="btn" style={{ marginRight: 'auto' }} disabled={busy} onClick={() => setShowComment(true)}>
+          Написать ответ
         </button>
         <button className={`btn${dec?.answer === 'accept' ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', false)}
           title="Встреча останется принятой в вашем календаре, организатор письма не получит">Принять без ответа</button>
@@ -288,6 +285,17 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
             {d ? <PeopleBlock required={d.required} optional={d.optional} rooms={d.rooms} organizer={organizer} />
               : <div><Loading kind="event" inline /><Skeleton lines={4} /></div>}
           </div>
+          {showComment && (
+            <ReplyModal
+              subject={ev.subject}
+              organizer={ev.organizer_name || ev.organizer || 'Организатор'}
+              initialMessage={comment}
+              defaultFocus={dec?.answer ?? 'accept'}
+              busy={busy}
+              onClose={() => setShowComment(false)}
+              onSend={(a, msg) => { setComment(msg); setShowComment(false); answer(a, true, undefined, msg) }}
+            />
+          )}
         </>
       )}
     </Panel>

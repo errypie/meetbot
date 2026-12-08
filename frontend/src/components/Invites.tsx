@@ -5,6 +5,7 @@ import { range, shortDay } from '../time'
 import { Spark } from './icons'
 import { AvatarStack } from './People'
 import { JoinLink } from './JoinLink'
+import { ReplyModal } from './ReplyModal'
 import { Dots, Loading } from './Loader'
 
 interface Props {
@@ -104,17 +105,17 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         <span>Ассистент: {dec ? dec.reason : advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
       </div>
       {inv.auto_error && <div className="hint bad">Авто-ответ не отправлен: {inv.auto_error}</div>}
-      {declining ? (
-        <div className="reply">
-          <textarea autoFocus rows={3} placeholder="Комментарий организатору (необязательно)" value={message}
-            onChange={e => setMessage(e.target.value)} />
-          <div className="acts">
-            <button disabled={busy} onClick={() => setDeclining(false)}>Отмена</button>
-            <button disabled={busy} onClick={() => send('tentative', message)}>Под вопросом</button>
-            <button className="main danger" disabled={busy} onClick={() => send('decline', message)}>Отклонить</button>
-          </div>
-        </div>
-      ) : (
+      {declining && (
+        <ReplyModal
+          subject={inv.subject}
+          organizer={inv.organizer_name || inv.organizer || inv.sender_name || inv.sender}
+          initialMessage={message}
+          defaultFocus="decline"
+          busy={busy}
+          onClose={() => setDeclining(false)}
+          onSend={(ans, msg) => { setMessage(msg); setDeclining(false); send(ans, msg || undefined) }}
+        />
+      )}
       <div className="acts">
         {inv.kind === 'cancel' ? (
           <>
@@ -157,7 +158,6 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
           </>
         )}
       </div>
-      )}
     </div>
   )
 }
