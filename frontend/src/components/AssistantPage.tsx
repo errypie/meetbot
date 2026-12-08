@@ -246,7 +246,7 @@ export function AssistantPage(p: Props) {
           const color = ev.color ?? (isBank(ev) ? 'var(--outline)' : undefined)
           const place = ev.location && ev.location !== ev.online?.label ? ev.location.replace(` · ${ev.online?.label}`, '') : ''
           return <div key={`${item.start}-${index}`} role="button" tabIndex={0}
-            className={['assistant-card agenda', item === current && 'now', item === next && 'next', past && 'past', p.selected === ev.id && 'sel'].filter(Boolean).join(' ')}
+            className={['assistant-card agenda', item === current && 'is-now', item === next && 'next', past && 'past', p.selected === ev.id && 'sel'].filter(Boolean).join(' ')}
             style={color ? { borderLeftColor: color } : undefined}
             onClick={() => ev.id && p.onOpenEvent(ev.id, ev)}
             onKeyDown={e => { if (e.key === 'Enter' && ev.id) p.onOpenEvent(ev.id, ev) }}>

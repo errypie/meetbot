@@ -163,9 +163,9 @@ main.cal-main { flex: 1; display: flex; flex-direction: column; min-width: 0 }
 .ev .who-cal { display: block; font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .ev .also { position: absolute; top: 4px; right: 4px; display: flex; gap: 2px }
 .ev .also i { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px #fff }
-.now { position: absolute; left: 0; right: 0; z-index: 10; display: flex; align-items: center; pointer-events: none }
-.now i { width: 8px; height: 8px; border-radius: 50%; background: var(--error); margin-left: -4px }
-.now em { flex: 1; height: 1.5px; background: var(--error) }
+.now-line { position: absolute; left: 0; right: 0; z-index: 10; display: flex; align-items: center; pointer-events: none }
+.now-line i { width: 8px; height: 8px; border-radius: 50%; background: var(--error); margin-left: -4px }
+.now-line em { flex: 1; height: 1.5px; background: var(--error) }
 
 /* месяц */
 .month { flex: 1; display: grid; grid-template-columns: repeat(7, 1fr); grid-auto-rows: minmax(96px, 1fr); overflow-y: auto }

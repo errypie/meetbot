@@ -126,7 +126,7 @@ button.assistant-chip:hover { background: var(--primary-fixed); }
 .assistant-card.agenda:hover { box-shadow: 0 4px 14px rgba(0, 0, 0, .08); transform: translateY(-1px) }
 .assistant-card.agenda.free { border-left-style: dashed }
 .assistant-card.agenda.past { opacity: .55 }
-.assistant-card.agenda.now { border-color: var(--primary-c); background: var(--primary-fixed); box-shadow: 0 0 0 2px rgba(0, 112, 235, .15) }
+.assistant-card.agenda.is-now { border-color: var(--primary-c); background: var(--primary-fixed); box-shadow: 0 0 0 2px rgba(0, 112, 235, .15) }
 .assistant-card.agenda.next small:first-child { color: var(--primary-c); font-weight: 600 }
 .assistant-card.agenda.sel { outline: 2px solid var(--primary-c) }
 .agenda-top { display: flex; align-items: center; justify-content: space-between; gap: 6px }

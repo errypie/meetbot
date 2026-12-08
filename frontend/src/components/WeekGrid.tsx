@@ -233,7 +233,7 @@ export function WeekGrid({ days, events, overlays, hours, workHours, now, sugges
                 )
               })}
               {sameDay(d, now) && now.getHours() >= h0 && now.getHours() < h1 && (
-                <div className="now" style={{ top: y(now.getTime(), ds) }} title={hhmm(now)}><i /><em /></div>
+                <div className="now-line" style={{ top: y(now.getTime(), ds) }} title={hhmm(now)}><i /><em /></div>
               )}
             </div>
           )
