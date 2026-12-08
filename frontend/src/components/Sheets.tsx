@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api, type Health, type Settings } from '../api'
 import { WD_SHORT } from '../time'
 import { Panel } from './Panel'
+import { Loading, Skeleton } from './Loader'
 
 export function SettingsSheet({ health, onClose, onSaved, onError, toast, onCategories }: {
   health: Health | null; onClose: () => void; onSaved: (s: Settings) => void; onError: (e: unknown) => void; toast: (t: string) => void
@@ -11,7 +12,7 @@ export function SettingsSheet({ health, onClose, onSaved, onError, toast, onCate
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { api.settings().then(setS).catch(onError) }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  if (!s) return <Panel title="Настройки" onClose={onClose}><p className="loading">Загружаю настройки…</p></Panel>
+  if (!s) return <Panel title="Настройки" onClose={onClose}><Loading /><Skeleton lines={6} /></Panel>
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v })
   const save = async () => {
     setBusy(true)

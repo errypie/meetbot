@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type DirectoryPerson, type Person } from '../api'
 import { Avatar } from './People'
+import { Loading } from './Loader'
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 const norm = (s: string) => s.toLowerCase().replace(/ё/g, 'е')
@@ -97,8 +98,8 @@ export function PersonPicker({ known = [], exclude = [], placeholder = 'Фами
                 <small>{[p.title, p.department].filter(Boolean).join(' · ') || p.email}</small></span>
             </li>
           ))}
-          {!shown.length && <li className="hint-row">{loading ? 'Ищу в адресной книге…' : error || (q.length < 2 ? 'Ещё букву…' : 'Никого не нашёл')}</li>}
-          {shown.length > 0 && loading && <li className="hint-row">Ищу ещё в адресной книге…</li>}
+          {!shown.length && <li className="hint-row">{loading ? <Loading kind="people" inline /> : error || (q.length < 2 ? 'Ещё букву…' : 'Никого не нашёл')}</li>}
+          {shown.length > 0 && loading && <li className="hint-row"><Loading kind="people" inline /></li>}
         </ul>
       )}
     </div>

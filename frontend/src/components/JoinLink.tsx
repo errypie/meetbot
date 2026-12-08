@@ -7,12 +7,17 @@ const Camera = () => (
 )
 
 /** Кнопка подключения к видеовстрече: открывает Jazz (или Teams/Zoom) в новой вкладке. */
-export function JoinLink({ link, big = false, text, inButton = false }: { link: OnlineLink; big?: boolean; text?: string; inButton?: boolean }) {
+export function JoinLink({ link, big = false, text, inButton = false, icon = false }: {
+  link: OnlineLink; big?: boolean; text?: string; inButton?: boolean
+  /** только значок — для коротких встреч в сетке */
+  icon?: boolean
+}) {
   if (inButton) {  // внутри кнопки встречи ссылка <a> недопустима — открываем сами
     return (
-      <span className={`join j-${link.kind}`} role="link" title={link.url}
+      <span className={`join j-${link.kind}${icon ? ' icon' : ''}`} role="link" title={`Подключиться к ${link.label}: ${link.url}`}
+        aria-label={`Подключиться к ${link.label}`}
         onClick={e => { e.stopPropagation(); window.open(link.url, '_blank', 'noopener,noreferrer') }}>
-        <Camera />{text ?? link.label}
+        <Camera />{icon ? null : text ?? link.label}
       </span>
     )
   }

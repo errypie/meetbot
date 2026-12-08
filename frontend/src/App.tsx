@@ -30,6 +30,8 @@ export default function App() {
   const [health, setHealth] = useState<Health | null>(null)
   const [me, setMe] = useState<Me>({ email: '', fake: false })
   const [events, setEvents] = useState<CalEvent[]>([])
+  const [loadedRange, setLoadedRange] = useState('')  // какая неделя уже показана — пока другая, крутятся точки
+  const [invitesLoaded, setInvitesLoaded] = useState(false)
   const [eventsError, setEventsError] = useState<ApiError | null>(null)
   const [invites, setInvites] = useState<Invite[]>([])
   const [rooms, setRooms] = useState<RoomList[]>([])
@@ -83,10 +85,12 @@ export default function App() {
     : view === 'day' ? [anchor, addDays(anchor, 1)] : [startOfWeek(anchor), addDays(startOfWeek(anchor), 7)], [view, anchor])
 
   // данные
+  const rangeKey = `${rangeStart.getTime()}-${rangeEnd.getTime()}`
   const loadEvents = useCallback(() => api.events(rangeStart, rangeEnd)
-    .then(r => { setEvents(r.events); setEventsError(null) })
+    .then(r => { setEvents(r.events); setEventsError(null); setLoadedRange(`${rangeStart.getTime()}-${rangeEnd.getTime()}`) })
     .catch(e => setEventsError(e instanceof ApiError ? e : new ApiError(String(e), 'error'))), [rangeStart, rangeEnd])
-  const loadInvites = useCallback(() => api.invites().then(r => setInvites(r.invites)).catch(() => {}), [])
+  const loadInvites = useCallback(() => api.invites().then(r => setInvites(r.invites)).catch(() => {})
+    .finally(() => setInvitesLoaded(true)), [])
   const loadHealth = useCallback(() => api.health().then(setHealth).catch(() => setHealth(null)), [])
 
   useEffect(() => {
@@ -302,8 +306,9 @@ export default function App() {
           : <WeekGrid days={days} events={visible} overlays={overlays} hours={hours} now={now}
               suggest={showSuggest && sum.free ? [sum.free[0], Math.min(sum.free[1], sum.free[0] + 60 * MIN)] : null}
               onEvent={e => e.id && openEvent(e.id, e)} selected={opened?.id ?? null}
+              loading={loadedRange !== rangeKey && !eventsError}
               onSuggest={s => openPlan({ text: '', from: new Date(s), days: 1, duration: 60 })} />}
-        <Invites invites={invites} events={events} me={me.email} onPropose={propose} onRespond={respond} onHide={hide}
+        <Invites invites={invites} loaded={invitesLoaded} events={events} me={me.email} onPropose={propose} onRespond={respond} onHide={hide}
           onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
       </div>
 

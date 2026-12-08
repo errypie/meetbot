@@ -14,6 +14,7 @@ import zlib
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, List, Optional, Sequence
 
+from . import links
 from .exchange import CalendarError
 from .slots import local_tz, overlaps, to_iso
 
@@ -42,9 +43,9 @@ WEEKLY = [
     (None, "10:00", 15, "Daily stand-up команды платежей", "https://jazz.sberbank.ru/sber-pay-daily?psw=OkJ3", ME, [0, 1, 2, 3], "Busy", ["Команда"]),
     (0, "11:00", 60, "Планирование спринта", "К32 · 512", "petrova.av@sigma.example.ru", [0, 1, 2, 3, 5], "Busy",
      ["Спринт"]),
-    (1, "15:00", 30, "1:1 с руководителем", "К32 · 301", "morozov.pa@sigma.example.ru", [5], "Busy", []),
+    (1, "15:00", 30, "1:1 с руководителем", "Jazz", "morozov.pa@sigma.example.ru", [5], "Busy", []),
     (2, "13:00", 60, "Обед", "", ME, [], "Free", []),
-    (2, "16:00", 90, "Приёмка релиза 24.12 (ПСИ)", "К32 · 512", "sidorov.mk@sigma.example.ru", [1, 2, 4], "Busy",
+    (2, "16:00", 90, "Приёмка релиза 24.12 (ПСИ)", "К32 · 512 / JAZZ", "sidorov.mk@sigma.example.ru", [1, 2, 4], "Busy",
      ["Релиз"]),
     (3, "12:00", 60, "Архитектурный комитет", "В19 · 105", "smirnov.da@sigma.example.ru", [3, 4], "Tentative", []),
     (4, "17:00", 45, "Ретроспектива спринта", "JAZZ https://jazz.sberbank.ru/sber-retro-7f2", "petrova.av@sigma.example.ru", [0, 1, 2, 3], "Busy",
@@ -173,6 +174,16 @@ class FakeCalendar:
         return sorted(({k: v for k, v in e.items() if not k.startswith("_")}
                        for e in self._all_events(start, end)), key=lambda e: e["start"])
 
+    def bodies(self, ids: Sequence[str]) -> Dict[str, str]:
+        out = {}
+        for i in ids:
+            try:
+                e = self.event(i)
+            except CalendarError:
+                continue
+            out[i] = e.get("body_html") or e.get("body") or ""
+        return out
+
     def event(self, event_id: str) -> dict:
         with self._lock:
             shared = self._shared.get(event_id)
@@ -192,6 +203,8 @@ class FakeCalendar:
                             for p in e.get("_people", ())]
                 optional: List[dict] = []
                 body, body_html, inline = "Повестка: статус задач, риски, договорённости.", "", {}
+                if links.mentioned(e["location"]):  # в месте только «Jazz» — ссылка в тексте, как пишут в Outlook
+                    body += "\n\nПодключиться к SberJazz: https://jazz.sberbank.ru/sber-{}".format(_seed(e["subject"]) % 100000)
                 if "лидеров" in e["subject"] or "Планирование" in e["subject"]:
                     rnd = random.Random(_seed(event_id))
                     crowd = CROWD if "лидеров" in e["subject"] else CROWD[:9]

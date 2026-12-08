@@ -56,12 +56,26 @@ def find(*texts: str) -> Optional[dict]:
     return best[1] if best else None
 
 
+SERVICE_WORDS = {
+    "jazz": re.compile(r"\b(?:sber\s*)?jazz\b|(?:сбер\s*)?джаз\w*", re.I),
+    "teams": re.compile(r"\b(?:microsoft\s+)?teams(?:\s+meeting)?\b", re.I),
+    "zoom": re.compile(r"\bzoom\b", re.I),
+    "webex": re.compile(r"\bwebex\b", re.I),
+}
+MENTION_RE = re.compile(r"\b(?:sber)?jazz\b|джаз|\bteams\b|\bzoom\b|\bwebex\b", re.I)
+
+
+def mentioned(text: str) -> bool:
+    """В месте написано «Jazz» (или Teams, Zoom), а самой ссылки нет — она обычно в тексте приглашения."""
+    return bool(text) and not URL_RE.search(text) and bool(MENTION_RE.search(text))
+
+
 def tidy_location(location: str, link: Optional[dict]) -> str:
     """Место без длинного адреса ссылки: «https://jazz…/abc» → «Jazz», «К32 · 512; https://…» → «К32 · 512 · Jazz»."""
     if not location or not link:
         return location or ""
     rest = URL_RE.sub("", location)
-    rest = re.sub(r"\s*[;,|]\s*$|^\s*[;,|]\s*", "", rest).strip(" ;,|·")
-    if not rest or rest.lower() == link["label"].lower():
-        return link["label"]
-    return rest if link["label"].lower() in rest.lower() else "{} · {}".format(rest, link["label"])
+    rest = SERVICE_WORDS.get(link["kind"], re.compile(r"(?!)")).sub("", rest)  # «К32 · 512 / JAZZ» → «К32 · 512»
+    rest = re.sub(r"(\s*[;,|/·:-]\s*)+$|^(\s*[;,|/·:-]\s*)+", "", rest).strip(" ;,|/·:-")
+    rest = re.sub(r"\s*([;,|/·])(\s*[;,|/·])+\s*", r" \1 ", rest)
+    return "{} · {}".format(rest, link["label"]) if rest else link["label"]

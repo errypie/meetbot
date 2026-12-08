@@ -19,6 +19,8 @@ LLM_CHECK_TTL = 5
 MY_HOURS_TTL = 600
 PHOTO_TTL = 24 * 3600
 NAME_TTL = 24 * 3600
+LINK_TTL = 600         # ссылка из описания встречи, у которой в месте только «Jazz»
+LINK_LOOKUPS = 60      # не больше стольких описаний за один показ календаря
 NAME_LOOKUPS = 40  # за один запрос не больше стольких обращений к адресной книге
 LOGIN_RE = re.compile(r"[A-Za-z0-9._\\-]+")
 TRIAGE_LLM_TIMEOUT = 30
@@ -77,6 +79,7 @@ class Worker:
         self._my_hours = (0.0, None)
         self._photos: Dict[str, tuple] = {}
         self._names: Dict[str, tuple] = {}
+        self._body_links: Dict[str, tuple] = {}
         self._triage_lock = threading.Lock()
         self.started_at = time.time()
         self.status: Dict[str, Optional[str]] = {"last_poll": None, "last_error": None, "last_ok": None}
@@ -161,7 +164,37 @@ class Worker:
     # --- календарь ----------------------------------------------------------------
     def events(self, start: datetime, end: datetime) -> List[dict]:
         _check_range(start, end)
-        return [_with_link(e) for e in cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))]
+        out = [_with_link(e) for e in cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))]
+        return self.links_from_bodies(out)
+
+    def links_from_bodies(self, events: List[dict]) -> List[dict]:
+        """В месте написано «Jazz», а ссылка — только в тексте приглашения: дочитываем описания этих встреч
+        (одним запросом, кэш на 10 минут), чтобы кнопка Jazz была и в сетке календаря."""
+        now = time.time()
+        need = []
+        for e in events:
+            if e.get("online") or not e.get("id") or not links.mentioned(e.get("location") or ""):
+                continue
+            hit = self._body_links.get(e["id"])
+            if hit and now - hit[0] < LINK_TTL:
+                if hit[1]:
+                    e["online"] = hit[1]
+                    _with_link(e)
+            else:
+                need.append(e)
+        need = need[:LINK_LOOKUPS]
+        if need:
+            try:
+                bodies = self._call(lambda src: src.bodies([e["id"] for e in need]))
+            except (CalendarError, ValueError):
+                bodies = None  # сбой не кэшируем: кнопка появится при следующем обновлении
+            for e in need if bodies is not None else []:
+                link = links.find(bodies.get(e["id"]) or "")
+                self._body_links[e["id"]] = (now, link)
+                _with_link(e, bodies.get(e["id"]) or "")
+        if len(self._body_links) > 2000:
+            self._body_links = {k: v for k, v in self._body_links.items() if now - v[0] < LINK_TTL}
+        return events
 
     def event(self, event_id: str, remote_images: bool = True) -> dict:
         """Встреча целиком. doc — описание в том же виде, что в Outlook, для iframe srcdoc."""
@@ -502,6 +535,8 @@ class Worker:
         out = dict(self._call(lambda src: src.shared_events(email, start, end)))
         out["name"] = self.names([email]).get(email.lower(), "")
         out["events"] = [_with_link(dict(e)) for e in out.get("events") or []]
+        if out.get("mode") == "full":
+            self.links_from_bodies(out["events"])
         return out
 
     def my_name(self) -> str:
@@ -592,7 +627,8 @@ def _with_link(item: dict, *texts: str) -> dict:
     item["online"] = link
     if link and raw:
         item["location_raw"] = raw
-        item["location"] = links.tidy_location(raw, links.find(raw))
+        # «Jazz» в месте без адреса тоже приводим к одной подписи; место без упоминания не трогаем
+        item["location"] = links.tidy_location(raw, links.find(raw) or (link if links.mentioned(raw) else None))
     return item
 
 

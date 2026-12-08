@@ -5,6 +5,7 @@ import { DocFrame } from './DocFrame'
 import { JoinLink } from './JoinLink'
 import { Spark } from './icons'
 import { Panel } from './Panel'
+import { Loading, Skeleton } from './Loader'
 import { Avatar, PeopleBlock, RESP_TEXT } from './People'
 
 /** Встреча в панели справа (или в отдельном окне): участники, описание как в Outlook, ответ на приглашение. */
@@ -39,7 +40,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onP
       .finally(() => setBusy(false))
   }
   if (!ev) {
-    return <Panel title="Встреча" solo={solo} onClose={onClose}><p className="loading">Загружаю…</p></Panel>
+    return <Panel title="Встреча" solo={solo} onClose={onClose}><Loading kind="event" /><Skeleton lines={5} /></Panel>
   }
   const s = new Date(ev.start), e = new Date(ev.end)
   const people = [...(d?.required ?? []), ...(d?.optional ?? [])]
@@ -115,7 +116,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onP
           <DocFrame doc={d.doc} />
         ) : d?.body ? <div className="ep-text">{d.body}</div> : null}
         {d ? <PeopleBlock required={d.required} optional={d.optional} rooms={d.rooms} organizer={organizer} />
-          : <p className="loading">Загружаю участников…</p>}
+          : <div><Loading kind="event" inline /><Skeleton lines={4} /></div>}
       </div>
     </Panel>
   )

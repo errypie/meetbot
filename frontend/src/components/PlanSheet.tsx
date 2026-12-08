@@ -6,6 +6,7 @@ import { Spark } from './icons'
 import { Panel } from './Panel'
 import { Avatar } from './People'
 import { PersonPicker } from './PersonPicker'
+import { Dots, Loading } from './Loader'
 
 export interface PlanPreset {
   text?: string; people?: Person[]; duration?: number; subject?: string; from?: Date; days?: number
@@ -174,7 +175,7 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
           setSending(true)
           onSend({ subject: subject.trim(), slot, people, room, online, body: body.trim() }).finally(() => setSending(false))
         }}>
-        {sending ? 'Отправляю…' : !reply ? 'Отправить приглашение'
+        {sending ? <Dots size={5} count={3} /> : !reply ? 'Отправить приглашение'
           : reply.answer === 'decline' ? 'Отклонить и предложить это время' : 'Предложить это время'}
       </button>
     </div>
@@ -219,7 +220,7 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
         </section>
 
         <section>
-          <h4>Варианты {loading && <span className="loading" style={{ padding: 0, fontWeight: 400 }}>ищу…</span>}</h4>
+          <h4>Варианты {loading && <Loading kind="slots" inline />}</h4>
           {!people.length ? <div className="empty">Добавьте участников — ассистент найдёт общее окно с учётом рабочих часов и общебанковских мероприятий.</div>
             : slots && !slots.length && !loading ? <div className="empty">Общих окон не нашлось. Попробуйте короче встречу или «на следующей неделе».</div>
             : (

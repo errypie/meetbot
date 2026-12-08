@@ -349,10 +349,13 @@ class Api(unittest.TestCase):
         retro = next(e for e in data["events"] if "Ретро" in e["subject"])
         self.assertEqual(retro["location"], "Jazz")              # «JAZZ https://…» → «Jazz»
         rel = next(e for e in data["events"] if "релиза" in e["subject"])
-        self.assertIsNone(rel["online"])                         # в списке ссылки нет: она только в описании
+        # в месте «К32 · 512 / JAZZ», ссылка только в описании — её дочитывают, чтобы кнопка была и в сетке
+        self.assertEqual((rel["online"]["kind"], rel["location"]), ("jazz", "К32 · 512 · Jazz"))
+        one = next(e for e in data["events"] if e["subject"] == "1:1 с руководителем")
+        self.assertEqual((one["online"]["kind"], one["location"]), ("jazz", "Jazz"))  # в месте только «Jazz»
         _, ev, _ = self.call("GET", "/api/event?id=" + urllib.request.quote(rel["id"]))
         self.assertEqual(ev["online"]["url"], "https://jazz.sberbank.ru/sber-psi-2412?psw=Q1w2")  # из href в HTML
-        self.assertEqual(ev["location"], "К32 · 512")
+        self.assertEqual(ev["location"], "К32 · 512 · Jazz")
         _, inv, _ = self.call("GET", "/api/invites")
         self.assertTrue(all(i["online"]["kind"] == "jazz" for i in inv["invites"] if i["kind"] == "request"))
         bad = self.call("PUT", "/api/settings", {"jazz_link": "jazz.sberbank.ru/x"})
@@ -384,6 +387,12 @@ class LinksTest(unittest.TestCase):
         self.assertIsNone(links.find("К32 · 512", "https://wiki.example.com/page"))
         j = links.find("https://jazz.sberbank.ru/x")
         self.assertEqual(links.tidy_location("К32 · 512; https://jazz.sberbank.ru/x", j), "К32 · 512 · Jazz")
+        self.assertEqual(links.tidy_location("К32 · 512 / JAZZ", j), "К32 · 512 · Jazz")
+        self.assertEqual(links.tidy_location("SberJazz", j), "Jazz")
+        self.assertEqual(links.tidy_location("Переговорная 5, Джаз", j), "Переговорная 5 · Jazz")
+        self.assertTrue(links.mentioned("К32 / JAZZ"))
+        self.assertFalse(links.mentioned("JAZZ https://jazz.sberbank.ru/x"))
+        self.assertFalse(links.mentioned("К32 · 512"))
         self.assertEqual(links.tidy_location("JAZZ https://jazz.sberbank.ru/x", j), "Jazz")
 
 

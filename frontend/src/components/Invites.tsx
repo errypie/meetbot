@@ -5,9 +5,12 @@ import { range, shortDay } from '../time'
 import { Spark } from './icons'
 import { AvatarStack } from './People'
 import { JoinLink } from './JoinLink'
+import { Dots, Loading } from './Loader'
 
 interface Props {
   invites: Invite[]
+  /** первый ответ сервера уже пришёл — до него вместо «нет приглашений» прыгают точки */
+  loaded?: boolean
   events: CalEvent[]
   me: string
   onPropose: (inv: Invite, answer: 'tentative' | 'decline') => void
@@ -25,7 +28,7 @@ const when = (i: Invite) => {
   return i.all_day ? shortDay(s) : `${shortDay(s)}, ${range(s, e)}`
 }
 
-function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' | 'onRefresh'> & { inv: Invite; open: boolean; onExpand: () => void }) {
+function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' | 'onRefresh' | 'loaded'> & { inv: Invite; open: boolean; onExpand: () => void }) {
   const [detail, setDetail] = useState<InviteDetail>()
   const [declining, setDeclining] = useState(false)
   const [message, setMessage] = useState('')
@@ -77,6 +80,7 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         : conflicts.length ? <span className="pill bad">Пересекается: {conflicts.map(c => c.subject).join(', ')}</span>
         : inv.conflicts === null ? <span className="pill warn">Пересечения неизвестны</span>
         : <span className="pill ok">Время свободно</span>}
+      {!detail && <div className="people"><Loading kind="slots" inline /></div>}
       {busyOthers.length > 0 && (
         <div className="people">Заняты: {busyOthers.map(a => <span key={a.email} className="busy" title={a.email}>{a.name || a.email}</span>)}</div>
       )}
@@ -110,14 +114,14 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
             <button className={`main${dec.answer === 'decline' ? ' danger' : ''}`} disabled={busy}
               onClick={() => send(dec.answer, dec.message || undefined, dec.proposed)}
               title={dec.message ? `Комментарий: ${dec.message}` : ''}>
-              {busy ? 'Отправляю…' : dec.proposed ? `Предложить ${shortDay(new Date(dec.proposed.start))}, ${range(new Date(dec.proposed.start), new Date(dec.proposed.end))}`
+              {busy ? <Dots size={5} count={3} /> : dec.proposed ? `Предложить ${shortDay(new Date(dec.proposed.start))}, ${range(new Date(dec.proposed.start), new Date(dec.proposed.end))}`
                 : { accept: 'Принять', tentative: 'Под вопросом', decline: 'Отклонить' }[dec.answer]}
             </button>
           </>
         ) : advice.kind === 'accept' ? (
           <>
             <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>
-            <button className="main" disabled={busy} onClick={() => send('accept')}>{busy ? 'Отправляю…' : 'Принять'}</button>
+            <button className="main" disabled={busy} onClick={() => send('accept')}>{busy ? <Dots size={5} count={3} /> : 'Принять'}</button>
           </>
         ) : (
           <>
@@ -136,7 +140,7 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
   )
 }
 
-export function Invites({ invites, onRefresh, ...p }: Props) {
+export function Invites({ invites, onRefresh, loaded = true, ...p }: Props) {
   const open = invites.filter(i => i.status !== 'done')
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
   const isOpen = (i: Invite, idx: number) => expanded.has(i.id) || (expanded.size === 0 && idx < 2)
@@ -149,7 +153,8 @@ export function Invites({ invites, onRefresh, ...p }: Props) {
         <h2>Приглашения{open.length ? ` · ${fresh ? `${fresh} нов.` : open.length}` : ''}</h2>
         <button className="link" onClick={onRefresh} title="Проверить почту сейчас">Обновить</button>
       </div>
-      {open.length === 0 && <div className="empty">Новых приглашений нет.<br />Ассистент проверяет почту в фоне.</div>}
+      {!loaded && <Loading kind="invites" />}
+      {loaded && open.length === 0 && <div className="empty">Новых приглашений нет.<br />Ассистент проверяет почту в фоне.</div>}
       {open.map((inv, idx) => (
         <Card key={inv.id} inv={inv} {...p} open={isOpen(inv, idx)}
           onExpand={() => setExpanded(new Set([...(expanded.size ? expanded : new Set(open.slice(0, 2).map(i => i.id))), inv.id]))} />

@@ -59,6 +59,15 @@ class ExchangeCalendar:
         view = self.account.calendar.view(start=_ews_utc(start), end=_ews_utc(end)).only(*self.EVENT_FIELDS)
         return sorted((_event_dict(e) for e in view), key=lambda e: e["start"])
 
+    def bodies(self, ids: Sequence[str]) -> Dict[str, str]:
+        """Только описания встреч (HTML или текст) по id — чтобы найти ссылку Jazz, когда в месте лишь слово «Jazz»."""
+        out = {}
+        items = self.account.fetch(ids=[(i, None) for i in ids], folder=self.account.calendar, only_fields=["body"])
+        for item_id, item in zip(ids, items):
+            if not isinstance(item, Exception):
+                out[item_id] = str(item.body or "")
+        return out
+
     def event(self, event_id: str) -> dict:
         """Встреча целиком: участники с ответами, переговорные, текст, связь с серией."""
         item = self._fresh(event_id)

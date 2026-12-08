@@ -2,6 +2,7 @@ import { isBank, isPending, type CalEvent } from '../api'
 import { JoinLink } from './JoinLink'
 import { DAY, MIN, WD_SHORT, hhmm, range, sameDay, startOfDay, weekday } from '../time'
 import { Spark } from './icons'
+import { Loading } from './Loader'
 
 export interface Overlay { email: string; name: string; color: string; mode?: string; events: CalEvent[] }
 
@@ -9,6 +10,9 @@ export interface Overlay { email: string; name: string; color: string; mode?: st
 interface Cell { e: CalEvent; o: Overlay | null; with: Overlay[] }
 
 const same = (a: CalEvent, b: CalEvent) => !!a.subject && a.subject === b.subject && a.start === b.start && a.end === b.end
+/** Место без «Jazz», когда рядом и так кнопка Jazz */
+const place = (e: CalEvent) => e.online && e.location.endsWith(` · ${e.online.label}`)
+  ? e.location.slice(0, -(e.online.label.length + 3)) : e.location === e.online?.label ? '' : e.location
 const short = (name: string) => name.split(/\s+/).slice(0, 2).join(' ')
 
 interface Props {
@@ -21,6 +25,8 @@ interface Props {
   onEvent: (e: CalEvent) => void
   /** Встреча, открытая в панели справа */
   selected?: string | null
+  /** Неделя ещё грузится: поверх сетки — прыгающие точки */
+  loading?: boolean
   onSuggest: (start: number, end: number) => void
 }
 
@@ -47,7 +53,7 @@ function layout<T>(items: T[], span: (x: T) => [number, number]): Placed<T>[] {
   return out
 }
 
-export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onSuggest, selected }: Props) {
+export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onSuggest, selected, loading }: Props) {
   const [h0, h1] = hours
   const cols = `56px repeat(${days.length}, minmax(0, 1fr))`
   const y = (t: number, ds: number) => ((t - ds) / MIN / 60 - h0) * HOUR
@@ -59,6 +65,7 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
 
   return (
     <main className="cal-main">
+      {loading && <div className="grid-loading"><Loading kind="calendar" /></div>}
       <div className="days" style={{ gridTemplateColumns: cols }}>
         <div />
         {days.map(d => (
@@ -121,6 +128,7 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
                   const body = <>
                     <b>{e.subject || 'Занят'}</b>
                     {!mini && <small className="who-cal">{short(o.name)}{h > 44 ? ` · ${range(start, end)}` : ''}</small>}
+                    {e.online && open && <JoinLink link={e.online} inButton icon={h <= 44} />}
                   </>
                   const style = { ...box, borderLeftColor: o.color, '--oc': o.color } as React.CSSProperties
                   return open
@@ -140,8 +148,8 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
                     style={{ ...paint, ...box }}>
                     {also.length > 0 && <span className="also">{also.map(x => <i key={x.email} style={{ background: x.color }} />)}</span>}
                     <b>{e.subject || '(без темы)'}</b>
-                    {h > 44 && <small>{range(start, end)}{e.location && e.location !== e.online?.label ? ` · ${e.location}` : ''}</small>}
-                    {e.online && h > 30 && <JoinLink link={e.online} inButton />}
+                    {h > 44 && <small>{range(start, end)}{place(e) ? ` · ${place(e)}` : ''}</small>}
+                    {e.online && <JoinLink link={e.online} inButton icon={h <= 30} />}
                     {h > 70 && (isBank(e) || e.category) && <><br /><span className="tag">{isBank(e) ? 'Общебанковское' : e.category}</span></>}
                   </button>
                 )

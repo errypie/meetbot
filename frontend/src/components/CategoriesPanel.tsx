@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Category } from '../api'
 import { Panel } from './Panel'
+import { Loading, Skeleton } from './Loader'
 
 const FREE: [Category['when_free'], string][] = [['', 'ничего не делать'], ['accept', 'принять'], ['tentative', 'под вопросом']]
 const BUSY: [Category['when_busy'], string][] = [
@@ -30,7 +31,7 @@ export function CategoriesPanel({ autoReply, onClose, onSaved, onError, toast }:
   useEffect(() => { api.categories().then(r => setCats(r.categories)).catch(onError) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setRaw({}) }, [sel])
 
-  if (!cats) return <Panel title="Категории встреч" size="wide" onClose={onClose}><p className="loading">Загружаю…</p></Panel>
+  if (!cats) return <Panel title="Категории встреч" size="wide" onClose={onClose}><Loading /><Skeleton lines={6} /></Panel>
   const c = cats[sel]
   const set = (patch: Partial<Category>) => { setCats(cats.map((x, i) => i === sel ? { ...x, ...patch } : x)); setDirty(true) }
   const move = (d: number) => {
