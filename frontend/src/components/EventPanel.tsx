@@ -135,11 +135,12 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   const category = ev.category ?? invite?.category
   const isOrganizer = !owner && (!ev.is_meeting || ev.my_response === 'Organizer')
   const canEdit = !owner && !ev.cancelled && isOrganizer
-  const canAnswer = !owner && !ev.cancelled && ev.is_meeting && ev.my_response !== 'Organizer' && !isBank(ev)
+  const isFutureOrSeries = e.getTime() > Date.now() || ev.recurring
+  const canAnswer = !owner && !ev.cancelled && ev.is_meeting && ev.my_response !== 'Organizer' && !isBank(ev) && isFutureOrSeries
 
   const scopeSwitch = ev.recurring && (
-    <div className="seg" style={{ alignSelf: 'flex-start' }}>
-      <button className={scope === 'occurrence' ? 'on' : ''} onClick={() => setScope('occurrence')}>Только эта встреча</button>
+    <div className="seg" style={{ marginRight: 6 }}>
+      <button className={scope === 'occurrence' ? 'on' : ''} onClick={() => setScope('occurrence')}>Эта встреча</button>
       <button className={scope === 'series' ? 'on' : ''} onClick={() => setScope('series')}>Вся серия</button>
     </div>
   )
@@ -166,26 +167,24 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
       </div>
     </>
   ) : canAnswer ? (
-    <>
+    <div className="row wrap">
       {scopeSwitch}
-      <div className="row wrap">
-        <button className="btn" style={{ marginRight: 'auto' }} disabled={busy} onClick={() => setShowComment(true)}>
-          Написать ответ
+      <button className="btn" style={{ marginRight: 'auto' }} disabled={busy} onClick={() => setShowComment(true)}>
+        Написать ответ
+      </button>
+      <button className={`btn${dec?.answer === 'accept' ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', false)}
+        title="Встреча останется принятой в вашем календаре, организатор письма не получит">Принять без ответа</button>
+      <button className={`btn${dec?.answer === 'tentative' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('tentative', true)}>Под вопросом</button>
+      <button className={`btn${dec?.answer === 'decline' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('decline', true)}>Отклонить</button>
+      {dec?.proposed ? (
+        <button className="btn primary" disabled={busy} onClick={() => answer(dec.answer, true, dec.proposed)}
+          title="Отклонить и предложить окно, когда свободны все участники">
+          Предложить {longDay(new Date(dec.proposed.start)).toLowerCase()}, {range(new Date(dec.proposed.start), new Date(dec.proposed.end))}
         </button>
-        <button className={`btn${dec?.answer === 'accept' ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', false)}
-          title="Встреча останется принятой в вашем календаре, организатор письма не получит">Принять без ответа</button>
-        <button className={`btn${dec?.answer === 'tentative' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('tentative', true)}>Под вопросом</button>
-        <button className={`btn${dec?.answer === 'decline' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('decline', true)}>Отклонить</button>
-        {dec?.proposed ? (
-          <button className="btn primary" disabled={busy} onClick={() => answer(dec.answer, true, dec.proposed)}
-            title="Отклонить и предложить окно, когда свободны все участники">
-            Предложить {longDay(new Date(dec.proposed.start)).toLowerCase()}, {range(new Date(dec.proposed.start), new Date(dec.proposed.end))}
-          </button>
-        ) : invite && onPropose && invite.allow_new_time !== false && (
-          <button className="btn ghost" disabled={busy} onClick={() => onPropose(invite, 'tentative')}>Другое время…</button>
-        )}
-      </div>
-    </>
+      ) : invite && onPropose && invite.allow_new_time !== false && (
+        <button className="btn ghost" disabled={busy} onClick={() => onPropose(invite, 'tentative')}>Другое время…</button>
+      )}
+    </div>
   ) : !owner ? (
     <div className="row">
       <button className="btn danger" disabled={busy} onClick={() => setDeleting(true)}>

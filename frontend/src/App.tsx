@@ -481,25 +481,25 @@ export default function App() {
         <Invites invites={invites} loaded={invitesLoaded} events={events} me={me.email}
           onPropose={propose} onRespond={respond} onHide={hide} onRemoveCancelled={removeCancelled}
           onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
-      </div>
 
-      {plan && (
-        <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
-          onClose={() => setPlan(null)} onError={onError} onSend={send} />
-      )}
-      {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={() => setOpened(null)} onError={onError}
-        invite={inviteFor(opened.id)} owner={owners[opened.preview?.owner ?? '']}
-        onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => setOpened(null))}
-        onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => setOpened(null))}
-        onPropose={propose}
-        onReschedule={reschedule}
-        onChanged={m => { if (m) toast(m); loadEvents(); loadInvites() }} />}
-      {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
-        onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}
-        onCategories={() => { show('categories'); setCatsOpen(true) }}
-        onSaved={s => { setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
-      {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={() => setCatsOpen(false)} onError={onError}
-        toast={(t, sub) => toast(t, sub)} onSaved={() => { loadEvents(); loadInvites() }} />}
+        {plan && (
+          <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
+            onClose={() => setPlan(null)} onError={onError} onSend={send} />
+        )}
+        {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={() => setOpened(null)} onError={onError}
+          invite={inviteFor(opened.id)} owner={owners[opened.preview?.owner ?? '']}
+          onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => setOpened(null))}
+          onRespondEvent={(id, subj, a, m, s, sc) => respondEvent(id, subj, a, m, s, sc).then(() => setOpened(null))}
+          onPropose={propose}
+          onReschedule={reschedule}
+          onChanged={m => { if (m) toast(m); loadEvents(); loadInvites() }} />}
+        {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
+          onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}
+          onCategories={() => { show('categories'); setCatsOpen(true) }}
+          onSaved={s => { setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
+        {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={() => setCatsOpen(false)} onError={onError}
+          toast={(t, sub) => toast(t, sub)} onSaved={() => { loadEvents(); loadInvites() }} />}
+      </div>
 
       <div className="toasts">
         {toasts.map(t => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.text}{t.sub && <small>{t.sub}</small>}</div>)}

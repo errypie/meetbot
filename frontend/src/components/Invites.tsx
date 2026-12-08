@@ -95,10 +95,10 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         : advice.kind === 'decline' ? <span className="pill bad">{advice.text.split(' — ')[0]}</span>
         : conflicts.length ? <span className="pill bad">Пересекается: {conflicts.map(c => c.subject).join(', ')}</span>
         : inv.conflicts === null ? <span className="pill warn">Пересечения неизвестны</span>
-        : <span className="pill ok">Время свободно</span>}
+        : <span className="pill ok">У вас свободно</span>}
       {loadingDetail && <div className="people"><Loading kind="slots" inline /></div>}
       {busyOthers.length > 0 && (
-        <div className="people">Заняты: {busyOthers.map(a => <span key={a.email} className="busy" title={a.email}>{a.name || a.email}</span>)}</div>
+        <div className="people">У других занято: {busyOthers.map(a => <span key={a.email} className="busy" title={a.email}>{a.name || a.email}</span>)}</div>
       )}
       <div className={`hint${(dec ? dec.answer : advice.kind) === 'accept' ? ' plain' : ''}`}>
         <Spark />

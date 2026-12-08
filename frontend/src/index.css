@@ -324,7 +324,7 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .colors input[type=color] { width: 24px; height: 24px; border: 0; padding: 0; background: none }
 .seg.wide { display: flex; width: 100% }
 .seg.wide button { flex: 1; padding: 8px 10px }
-.app.solo { min-width: 0 }
+.app.solo { position: relative; min-width: 0 }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px }
 .chip-p { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--ov); font-weight: 500; background: #fff }
 .chip-p.add { border-style: dashed; color: var(--primary-c) }
@@ -551,7 +551,7 @@ h1.period { min-width: 0; font-size: clamp(14px, 1.25vw, 17px) }
 .ask { flex: 1 1 200px; max-width: none; margin: 0 }
 .search-box { flex: 1 1 200px; max-width: none; margin: 0 }
 
-.work { width: 100%; overflow: hidden }
+.work { position: relative; width: 100%; overflow: hidden }
 aside.side { width: var(--side-w, 236px); min-width: 170px; max-width: 460px; overflow-x: hidden; border-right: 0 }
 main.cal-main { flex: 1 1 0; min-width: 0; width: 100% }
 aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; overflow-y: auto; overflow-x: hidden; border-left: 0 }
@@ -582,8 +582,17 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
 .acts > button:only-child,
 .acts > button:nth-child(3) { grid-column: 1 / -1 }
 
-.panel { width: min(520px, 100vw); max-width: 100vw }
+.panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); max-width: 100vw }
 .panel.wide { width: min(860px, calc(100vw - 200px)); max-width: 100vw }
+.panel.max, .panel.wide.max {
+  left: calc(var(--side-w, 236px) + 5px); right: 0; top: 0; bottom: 0;
+  width: auto !important; max-width: none !important;
+}
+.panel.solo, .panel.wide.solo {
+  position: static; width: 100% !important; max-width: none !important; height: 100%;
+  box-shadow: none; border: 0; animation: none;
+}
+.panel.solo .ep-grid { grid-template-columns: minmax(0, 1fr) 320px }
 .slots { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)) }
 .form { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)) }
 .settings-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)) }
@@ -591,14 +600,14 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
 .month { height: 100%; grid-auto-rows: minmax(84px, 1fr) }
 
 @media (max-width: 1120px) {
-  .ep-grid { grid-template-columns: 1fr }
-  .panel.wide { width: min(760px, 100vw) }
-  .panel.max { left: 0 }
+  .panel:not(.solo):not(.max) .ep-grid { grid-template-columns: 1fr }
+  .panel.wide:not(.solo):not(.max) { width: min(760px, 100vw) }
   .cats { grid-template-columns: 1fr }
   .cat-list { border-right: 0; border-bottom: 1px solid var(--line); padding-right: 0; padding-bottom: 10px; flex-direction: row; flex-wrap: wrap }
 }
 @media (max-width: 900px) {
   aside.side, .work > .splitter:first-of-type { display: none }
+  .panel.max, .panel.wide.max { left: 0 }
 }
 @media (max-width: 720px) {
   .work { flex-direction: column; overflow-y: auto }
