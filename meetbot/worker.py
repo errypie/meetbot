@@ -1,0 +1,352 @@
+"""Фоновый опрос приглашений и операции с календарём для API."""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Dict, List, Optional, Sequence
+
+from .db import Database, now_iso
+from .exchange import CalendarError
+from .llm import LLMClient
+from .slots import busy_blocks, conflicts, find_free_slots, parse_iso
+
+OVERLAP = timedelta(minutes=5)   # перекрытие ловит приглашения с поздней доставкой
+BATCH = 500
+LLM_CHECK_TTL = 5
+MAX_PEOPLE = 30
+MAX_RANGE_DAYS = 62
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+ANSWERS = ("accept", "tentative", "decline")
+
+HINTS = {
+    "exchange": [
+        (r"GssError|gss_init_sec_context|gss_krb5_ccache_name|Unauthorized|\b401\b",
+         "Проверьте доменную SSO-сессию (KRB5CCNAME=KCM: klist), доступность KCM и имя сервера Exchange."),
+        (r"libgssapi_krb5", "Kerberos работает только на Linux-АРМ с libgssapi_krb5.so.2. На другой машине запускайте с --fake."),
+        (r"CERTIFICATE_VERIFY_FAILED|certificate verify", "Не проверен сертификат сервера. Укажите корневой сертификат в настройках."),
+        (r"SSLError|EOF occurred", "Защищённое соединение оборвалось. Проверьте VPN, прокси и адрес сервера."),
+        (r"Name or service not known|nodename nor servname|getaddrinfo|NameResolution",
+         "Имя сервера не находится. Проверьте адрес и подключение к корпоративной сети или VPN."),
+        (r"timed out|Timeout|ConnectionError|Connection refused|Max retries|TransportError",
+         "Сервер не отвечает. Проверьте VPN, адрес сервера и доступ к EWS."),
+        (r"ErrorNonExistentMailbox|ErrorInvalidSmtpAddress|ErrorAccessDenied", "Проверьте адрес ящика и права на него."),
+        (r"Throttl|ErrorServerBusy|\b429\b", "Exchange ограничивает частоту запросов. Увеличьте интервал опроса."),
+    ],
+    "llm": [
+        (r"недоступен|Connection refused|Errno 61|Errno 111", "Сервис модели не запущен или адрес указан неверно."),
+        (r"needs_login|не вошёл|Войдите", "Прокси ждёт входа в GigaCode: откройте его страницу и войдите."),
+        (r"\b401\b|invalid_api_key", "Неверный ключ доступа к сервису модели."),
+    ],
+}
+
+
+def hint_for(source: str, message: Optional[str]) -> Optional[str]:
+    for pattern, hint in HINTS[source] if message else ():
+        if re.search(pattern, message, re.IGNORECASE):
+            return hint
+    return None
+
+
+def fetch_since(watermark: Optional[str], initial_days: int) -> datetime:
+    if watermark:
+        return parse_iso(watermark) - OVERLAP
+    return datetime.now(timezone.utc) - timedelta(days=initial_days)
+
+
+class Worker:
+    def __init__(self, db: Database, source_factory: Optional[Callable] = None):
+        """source_factory — тестовый календарь; без него источник — Exchange из настроек."""
+        self.db = db
+        self._factory = source_factory
+        self._source = None
+        self._source_lock = threading.Lock()
+        self._wake = threading.Event()
+        self._llm_cache = (0.0, None)
+        self.started_at = time.time()
+        self.status: Dict[str, Optional[str]] = {"last_poll": None, "last_error": None, "last_ok": None}
+
+    @property
+    def fake(self) -> bool:
+        return self._factory is not None
+
+    def start(self) -> None:
+        threading.Thread(target=self._poll_loop, name="invites-poll", daemon=True).start()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    # --- источник ------------------------------------------------------------
+    def configured(self, s: Optional[dict] = None) -> bool:
+        s = s or self.db.settings()
+        return self.fake or bool(s["ews_server"] and s["ews_email"])
+
+    def source(self):
+        with self._source_lock:
+            if self._source is None:
+                if self._factory:
+                    self._source = self._factory()
+                else:
+                    s = self.db.settings()
+                    if not self.configured(s):
+                        raise CalendarError("Exchange не настроен: укажите сервер и адрес ящика")
+                    from .exchange import ExchangeCalendar
+                    self._source = ExchangeCalendar(s["ews_server"], s["ews_email"], s["ca_bundle"])
+            return self._source
+
+    def reset_source(self) -> None:
+        with self._source_lock:
+            if not self._factory:
+                self._source = None
+        self.wake()
+
+    def _call(self, fn, *args):
+        """Вызов источника с учётом ошибок: при сбое соединения источник пересоздаётся."""
+        try:
+            result = fn(self.source(), *args)
+        except (CalendarError, ValueError):
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.db.record_service_error("exchange", "{}: {}".format(type(e).__name__, e))
+            self.status["last_error"] = "{}: {}".format(type(e).__name__, e)[:500]
+            self.reset_source()
+            raise CalendarError("Exchange: {}".format(e)) from e
+        self.db.resolve_service_errors("exchange")
+        return result
+
+    # --- опрос приглашений ---------------------------------------------------
+    def _poll_loop(self) -> None:
+        while True:
+            s = self.db.settings()
+            if s["polling_enabled"] and self.configured(s):
+                self.poll_once(s)
+            self._wake.wait(max(5, int(s["poll_seconds"])))
+            self._wake.clear()
+
+    def poll_once(self, s: Optional[dict] = None) -> int:
+        s = s or self.db.settings()
+        since = fetch_since(self.db.get_state("watermark"), int(s["initial_days"]))
+        self.status["last_poll"] = now_iso()
+        try:
+            found = self._call(lambda src: src.invites(since, BATCH))
+        except CalendarError as e:
+            self.status["last_error"] = str(e)[:500]
+            return 0
+        added = sum(1 for inv in found if self.db.add_invite(inv) is not None)
+        if found:
+            self.db.set_state("watermark", max(i["received_at"] for i in found))
+        self.status.update(last_error=None, last_ok=now_iso())
+        return added
+
+    # --- календарь ----------------------------------------------------------------
+    def events(self, start: datetime, end: datetime) -> List[dict]:
+        _check_range(start, end)
+        return self._call(lambda src: src.events(start, end))
+
+    def event(self, event_id: str) -> dict:
+        return self._call(lambda src: src.event(event_id))
+
+    def invites(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[dict]:
+        """Приглашения из базы с пересечениями в моём календаре на текущий момент."""
+        items = self.db.invites(status, kind)
+        requests = [i for i in items if i["kind"] == "request" and i.get("start")]
+        if requests:
+            begin = min(parse_iso(i["start"]) for i in requests) - timedelta(hours=1)
+            end = min(max(parse_iso(i["end"]) for i in requests) + timedelta(hours=1), begin + timedelta(days=MAX_RANGE_DAYS))
+            try:
+                mine = self.events(begin, end)
+            except CalendarError:
+                mine = None
+            for inv in requests:
+                inv["conflicts"] = None if mine is None else conflicts(
+                    mine, parse_iso(inv["start"]), parse_iso(inv["end"]), [inv.get("calendar_id")])
+        return items
+
+    def invite(self, iid: int) -> dict:
+        """Приглашение с разбором: мои пересечения, занятость участников в это время и свободные окна."""
+        inv = self.db.invite(iid)
+        if inv is None:
+            raise KeyError(iid)
+        if inv["kind"] != "request" or not inv.get("start"):
+            return inv
+        s = self.db.settings()
+        start, end = parse_iso(inv["start"]), parse_iso(inv["end"])
+        me = self._call(lambda src: src.me()).lower()
+        people = [p["email"] for p in inv.get("required", []) + inv.get("optional", [])
+                  if p.get("email") and p["email"].lower() != me][:MAX_PEOPLE]
+        mine = self.events(start - timedelta(days=1), start + timedelta(days=int(s["slot_search_days"]) + 1))
+        inv["conflicts"] = conflicts(mine, start, end, [inv.get("calendar_id")])
+        fb = self._call(lambda src: src.free_busy(people, start, end)) if people else {}
+        inv["attendees_busy"] = [
+            {"email": email, "error": info.get("error"),
+             "conflicts": [b for b in info.get("blocks") or [] if b.get("busy_type") not in ("Free",)
+                           and parse_iso(b["start"]) < end and parse_iso(b["end"]) > start]}
+            for email, info in fb.items()]
+        own_busy = [e for e in mine if e.get("id") != inv.get("calendar_id")]
+        inv["free_slots"] = [] if inv.get("all_day") else self._slots(own_busy, start, end - start, s)
+        if inv.get("status") == "new":
+            self.db.set_invite_status(iid, "seen")
+            inv["status"] = "seen"
+        return inv
+
+    def _slots(self, busy: List[dict], start: datetime, duration: timedelta, s: dict) -> List[dict]:
+        from .slots import is_busy, local_tz
+        day_start = datetime.combine(start.astimezone(local_tz()).date(), datetime.min.time(), local_tz())
+        blocks = [b for b in busy if is_busy(b)]
+        return find_free_slots(blocks, max(datetime.now(timezone.utc), day_start), duration, s["work_start"],
+                               s["work_end"], int(s["free_slots_count"]), int(s["slot_search_days"]),
+                               s["work_days"])
+
+    def respond(self, iid: int, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
+                proposed_end: Optional[datetime] = None) -> dict:
+        """Ответ на приглашение в Exchange; приглашение помечается обработанным."""
+        inv = self.db.invite(iid)
+        if inv is None:
+            raise KeyError(iid)
+        if inv["kind"] != "request":
+            raise ValueError("Отвечать можно только на приглашение, не на отмену")
+        if answer not in ANSWERS:
+            raise ValueError("answer: " + ", ".join(ANSWERS))
+        message = (message or "").strip()
+        if len(message) > 4000:
+            raise ValueError("Комментарий не длиннее 4000 символов")
+        if (proposed_start is None) != (proposed_end is None):
+            raise ValueError("Другое время — это и начало, и конец")
+        if proposed_start is not None:
+            if answer == "accept":
+                raise ValueError("Другое время предлагают с ответом «под вопросом» или «отклонить»")
+            if inv.get("allow_new_time") is False:
+                raise ValueError("Организатор запретил предлагать другое время")
+            if proposed_end <= proposed_start or proposed_end - proposed_start > timedelta(days=1):
+                raise ValueError("Другое время: конец позже начала, не больше суток")
+        result = self._call(lambda src: src.respond(inv.get("item_id"), inv.get("calendar_id"), answer, message,
+                                                    proposed_start, proposed_end))
+        answered = {"answer": answer, "at": now_iso(), "message": message or None,
+                    "proposed_start": proposed_start.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    if proposed_start else None,
+                    "proposed_end": proposed_end.astimezone(timezone.utc).isoformat(timespec="seconds")
+                    if proposed_end else None}
+        return self.db.update_invite(iid, "done", {"my_response": result["my_response"], "answered": answered})
+
+    def create_meeting(self, subject: str, start: datetime, end: datetime, attendees: Sequence[str],
+                       optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "") -> dict:
+        """Новая встреча с рассылкой приглашений."""
+        subject = (subject or "").strip()
+        if not subject or len(subject) > 255:
+            raise ValueError("Тема встречи — от 1 до 255 символов")
+        if end <= start or end - start > timedelta(days=1):
+            raise ValueError("Конец встречи позже начала, не больше суток")
+        if end < datetime.now(timezone.utc):
+            raise ValueError("Встреча уже прошла")
+        required = _emails(attendees)
+        optional = _emails(optional) if optional else []
+        room = _emails([room])[0] if room else ""
+        if len(body or "") > 20000:
+            raise ValueError("Текст приглашения не длиннее 20000 символов")
+        me = self._call(lambda src: src.me()).lower()
+        required = [a for a in required if a.lower() != me]
+        if not required:
+            raise ValueError("Нужен хотя бы один участник, кроме вас")
+        return self._call(lambda src: src.create_meeting(subject, start, end, required, optional, room,
+                                                         (location or "").strip()[:255], body or ""))
+
+    # --- люди и переговорные ----------------------------------------------------
+    def free_busy(self, emails: Sequence[str], start: datetime, end: datetime) -> Dict[str, dict]:
+        _check_range(start, end)
+        emails = _emails(emails)
+        return self._call(lambda src: src.free_busy(emails, start, end))
+
+    def shared(self, email: str, start: datetime, end: datetime) -> dict:
+        _check_range(start, end)
+        email = _emails([email])[0]
+        return self._call(lambda src: src.shared_events(email, start, end))
+
+    def rooms(self) -> List[dict]:
+        return self._call(lambda src: src.rooms())
+
+    def find_slots(self, attendees: Sequence[str], duration_min: int, start_from: Optional[datetime] = None,
+                   days: Optional[int] = None, count: Optional[int] = None, include_me: bool = True) -> dict:
+        """Общие свободные окна участников планируемой встречи."""
+        s = self.db.settings()
+        if not 5 <= duration_min <= 8 * 60:
+            raise ValueError("Длительность от 5 минут до 8 часов")
+        days = days or int(s["slot_search_days"])
+        if not 1 <= days <= 31:
+            raise ValueError("Искать можно на 1–31 день вперёд")
+        people = _emails(attendees) if attendees else []
+        if include_me:
+            me = self._call(lambda src: src.me())
+            if me.lower() not in {p.lower() for p in people}:
+                people = [me] + people
+        if not people:
+            raise ValueError("Нужен хотя бы один участник")
+        start_from = max(start_from or datetime.now(timezone.utc), datetime.now(timezone.utc))
+        fb = self._call(lambda src: src.free_busy(people, start_from, start_from + timedelta(days=days + 1)))
+        ok = {e: i for e, i in fb.items() if "error" not in i}
+        slots = find_free_slots(busy_blocks(ok), start_from, timedelta(minutes=duration_min), s["work_start"],
+                                s["work_end"], count or int(s["free_slots_count"]), days, s["work_days"])
+        return {"slots": slots, "attendees": [
+            {"email": e, "ok": "error" not in i, "error": i.get("error"), "busy_count": len(i.get("blocks") or [])}
+            for e, i in fb.items()]}
+
+    # --- состояние --------------------------------------------------------------
+    def llm(self) -> LLMClient:
+        return LLMClient.from_settings(self.db.settings())
+
+    def check_llm(self) -> dict:
+        at, cached = self._llm_cache
+        if cached and time.time() - at < LLM_CHECK_TTL:
+            return cached
+        out = LLMClient.from_settings(self.db.settings(), timeout=10).check()
+        out["hint"] = hint_for("llm", out["error"])
+        self._llm_cache = (time.time(), out)
+        return out
+
+    def health(self) -> dict:
+        s = self.db.settings()
+        configured = self.configured(s)
+        error = self.status["last_error"]
+        if not configured:
+            state = "not_configured"
+        elif error:
+            state = "error"
+        elif self.status["last_ok"]:
+            state = "ok"
+        else:
+            state = "connecting"
+        return {
+            "exchange": {"state": state, "fake": self.fake, "server": s["ews_server"] or None,
+                         "email": s["ews_email"] or None, "polling": bool(s["polling_enabled"]),
+                         "last_poll": self.status["last_poll"], "last_ok": self.status["last_ok"],
+                         "error": error, "hint": hint_for("exchange", error)},
+            "llm": self.check_llm(),
+            "invites": self.db.invite_counts(),
+            "errors_24h": self.db.errors_last_day(),
+            "uptime_s": int(time.time() - self.started_at),
+        }
+
+
+def _emails(values: Sequence[str]) -> List[str]:
+    out, seen = [], set()
+    for v in values:
+        addr = str(v).strip()
+        if not addr:
+            continue
+        if not EMAIL_RE.match(addr):
+            raise ValueError("Неверный адрес: {}".format(v))
+        if addr.lower() not in seen:
+            seen.add(addr.lower())
+            out.append(addr)
+    if len(out) > MAX_PEOPLE:
+        raise ValueError("Не больше {} адресов за раз".format(MAX_PEOPLE))
+    if not out:
+        raise ValueError("Нужен хотя бы один адрес")
+    return out
+
+
+def _check_range(start: datetime, end: datetime) -> None:
+    if end <= start:
+        raise ValueError("Конец периода должен быть позже начала")
+    if end - start > timedelta(days=MAX_RANGE_DAYS):
+        raise ValueError("Период не длиннее {} дней".format(MAX_RANGE_DAYS))

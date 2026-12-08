@@ -1,0 +1,572 @@
+openapi: 3.0.3
+info:
+  title: meetbot — ассистент встреч
+  version: 0.1.0
+  description: |
+    API календаря Exchange для ассистента, который организует встречи и отвечает на приглашения.
+
+    - Все времена — ISO 8601 в UTC (`2026-12-09T07:00:00+00:00`). Отображать — в местном поясе пользователя.
+    - Сервис слушает только `127.0.0.1`. Фронт с dev-сервера на `http://localhost:<порт>` получает CORS.
+    - Ошибка всегда имеет вид `{"error": {"message", "code", "hint?"}}`. `message` и `hint` можно показывать
+      пользователю как есть.
+    - Для разработки фронта: `python3 -m meetbot --fake` — правдоподобный тестовый календарь, без Exchange.
+servers:
+  - url: http://127.0.0.1:8780
+tags:
+  - name: Состояние
+  - name: Календарь
+  - name: Приглашения
+  - name: Планирование
+  - name: Модель
+paths:
+  /api/health:
+    get:
+      tags: [Состояние]
+      summary: Состояние Exchange, модели и данных (для индикаторов в шапке)
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/Health"}}}
+  /api/me:
+    get:
+      tags: [Состояние]
+      summary: Чей это календарь
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email: {type: string}
+                  fake: {type: boolean, description: тестовый календарь}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/settings:
+    get:
+      tags: [Состояние]
+      summary: Настройки
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/Settings"}}}
+    put:
+      tags: [Состояние]
+      summary: Изменить настройки
+      description: Можно прислать только изменённые поля. Пустой `llm_api_key` оставляет прежний ключ.
+      requestBody:
+        content: {application/json: {schema: {$ref: "#/components/schemas/Settings"}}}
+      responses:
+        "200":
+          description: Сохранённые настройки
+          content: {application/json: {schema: {$ref: "#/components/schemas/Settings"}}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/settings/test:
+    post:
+      tags: [Состояние]
+      summary: Проверить подключение к Exchange с текущими настройками
+      responses:
+        "200":
+          description: Подключено
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  message: {type: string}
+        "502": {$ref: "#/components/responses/Error"}
+
+  /api/events:
+    get:
+      tags: [Календарь]
+      summary: Мои встречи за период
+      description: По умолчанию — 7 дней с начала сегодняшнего дня. Период не длиннее 62 дней.
+      parameters:
+        - {$ref: "#/components/parameters/Start"}
+        - {$ref: "#/components/parameters/End"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  start: {type: string, format: date-time}
+                  end: {type: string, format: date-time}
+                  events: {type: array, items: {$ref: "#/components/schemas/Event"}}
+        "400": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/event:
+    get:
+      tags: [Календарь]
+      summary: Встреча целиком
+      description: id передаётся параметром, потому что в id Exchange бывают `/`, `+` и `=`.
+      parameters:
+        - {name: id, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/EventDetail"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/calendars/shared:
+    get:
+      tags: [Календарь]
+      summary: Календарь коллеги
+      description: |
+        `mode=full` — владелец дал доступ, видны все встречи; `busy` — только занятость (тема, если разрешена);
+        `none` — данных нет (`error`).
+      parameters:
+        - {name: email, in: query, required: true, schema: {type: string, format: email}}
+        - {$ref: "#/components/parameters/Start"}
+        - {$ref: "#/components/parameters/End"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email: {type: string}
+                  mode: {type: string, enum: [full, busy, none]}
+                  error: {type: string, nullable: true}
+                  events: {type: array, items: {$ref: "#/components/schemas/Event"}}
+        "400": {$ref: "#/components/responses/Error"}
+
+  /api/invites:
+    get:
+      tags: [Приглашения]
+      summary: Входящие приглашения и отмены
+      description: Новые сверху. У приглашений — пересечения с моим календарём на сейчас.
+      parameters:
+        - {name: status, in: query, schema: {$ref: "#/components/schemas/InviteStatus"}}
+        - {name: kind, in: query, schema: {type: string, enum: [request, cancel]}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invites: {type: array, items: {$ref: "#/components/schemas/Invite"}}
+  /api/invites/{id}:
+    get:
+      tags: [Приглашения]
+      summary: Приглашение с разбором
+      description: |
+        Мои пересечения, занятость остальных участников в это время и свободные окна той же длительности.
+        Открытие помечает новое приглашение как `seen`.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/InviteDetail"}}}
+        "404": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/invites/{id}/status:
+    post:
+      tags: [Приглашения]
+      summary: Сменить статус обработки
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {$ref: "#/components/schemas/InviteStatus"}
+      responses:
+        "200":
+          description: Приглашение
+          content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /api/invites/{id}/respond:
+    post:
+      tags: [Приглашения]
+      summary: Ответить организатору в Exchange
+      description: |
+        Принять, «под вопросом» или отклонить, с комментарием. Другое время (`proposed_start` и `proposed_end`)
+        уходит вместе с ответом `tentative` или `decline` — так Outlook делает «Предложить новое время»;
+        Exchange понимает это с версии 2013. После ответа приглашение получает статус `done`.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [answer]
+              properties:
+                answer: {type: string, enum: [accept, tentative, decline]}
+                message: {type: string, maxLength: 4000, description: комментарий организатору}
+                proposed_start: {type: string, format: date-time}
+                proposed_end: {type: string, format: date-time}
+      responses:
+        "200":
+          description: Приглашение с моим ответом
+          content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/meetings:
+    post:
+      tags: [Планирование]
+      summary: Создать встречу и разослать приглашения
+      description: |
+        Встреча появляется в моём календаре, участники и переговорная получают приглашения.
+        Ссылку Teams EWS создать не умеет: для онлайн-встречи передайте `location`, ссылку добавьте в Outlook.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, start, end, attendees]
+              properties:
+                subject: {type: string, maxLength: 255}
+                start: {type: string, format: date-time}
+                end: {type: string, format: date-time, description: не позже суток после начала}
+                attendees: {type: array, items: {type: string, format: email}, maxItems: 30, description: обязательные участники, кроме меня}
+                optional: {type: array, items: {type: string, format: email}, maxItems: 30}
+                room: {type: string, format: email, description: адрес переговорной из /api/rooms}
+                location: {type: string, maxLength: 255}
+                body: {type: string, maxLength: 20000}
+      responses:
+        "201":
+          description: Созданная встреча
+          content: {application/json: {schema: {$ref: "#/components/schemas/Event"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/poll:
+    post:
+      tags: [Приглашения]
+      summary: Проверить почту на приглашения сейчас
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  added: {type: integer}
+                  error: {type: string, nullable: true}
+
+  /api/freebusy:
+    get:
+      tags: [Планирование]
+      summary: Занятость людей и переговорных
+      parameters:
+        - {name: emails, in: query, required: true, description: адреса через запятую, до 30, schema: {type: string}}
+        - {$ref: "#/components/parameters/Start"}
+        - {$ref: "#/components/parameters/End"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  start: {type: string, format: date-time}
+                  end: {type: string, format: date-time}
+                  people:
+                    type: object
+                    additionalProperties: {$ref: "#/components/schemas/FreeBusy"}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/slots:
+    post:
+      tags: [Планирование]
+      summary: Общие свободные окна для планируемой встречи
+      description: Учитывает занятость всех участников (и мою), рабочие часы и рабочие дни из настроек.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                attendees: {type: array, items: {type: string, format: email}, maxItems: 30}
+                duration: {type: integer, minimum: 5, maximum: 480, default: 30, description: минуты}
+                from: {type: string, format: date-time, description: не раньше; по умолчанию сейчас}
+                days: {type: integer, minimum: 1, maximum: 31, description: на сколько дней вперёд искать}
+                count: {type: integer, minimum: 1, maximum: 20}
+                include_me: {type: boolean, default: true}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slots: {type: array, items: {$ref: "#/components/schemas/Slot"}}
+                  attendees:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        email: {type: string}
+                        ok: {type: boolean, description: занятость получена}
+                        error: {type: string, nullable: true}
+                        busy_count: {type: integer}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/rooms:
+    get:
+      tags: [Планирование]
+      summary: Переговорные по спискам (зданиям)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  lists:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        email: {type: string}
+                        name: {type: string}
+                        rooms:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              email: {type: string}
+                              name: {type: string}
+
+  /api/llm/check:
+    get:
+      tags: [Модель]
+      summary: Проверить сервис модели (giga-proxy или gigacode-serve), без запроса к модели
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/LLMCheck"}}}
+  /api/llm/test:
+    post:
+      tags: [Модель]
+      summary: Пробный запрос к модели
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                prompt: {type: string, maxLength: 2000}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  backend: {type: string, enum: [proxy, serve]}
+                  response: {type: string}
+                  elapsed_ms: {type: integer}
+        "502": {$ref: "#/components/responses/Error"}
+
+components:
+  parameters:
+    Start: {name: start, in: query, schema: {type: string, format: date-time}, description: начало периода}
+    End: {name: end, in: query, schema: {type: string, format: date-time}, description: конец периода}
+  responses:
+    Error:
+      description: Ошибка
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                required: [message, code]
+                properties:
+                  message: {type: string}
+                  code: {type: string, example: exchange_error}
+                  hint: {type: string, description: что сделать пользователю}
+  schemas:
+    Person:
+      type: object
+      properties:
+        email: {type: string}
+        name: {type: string}
+        response: {type: string, description: "Accept, Decline, Tentative, Unknown, NoResponseReceived, Organizer или пусто"}
+    Event:
+      type: object
+      properties:
+        id: {type: string, nullable: true}
+        subject: {type: string}
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        all_day: {type: boolean}
+        location: {type: string}
+        organizer: {type: string}
+        organizer_name: {type: string}
+        my_response: {type: string, description: "Organizer, Accept, Tentative, Decline, NoResponseReceived"}
+        free_busy: {type: string, description: "Free, Tentative, Busy, OOF, WorkingElsewhere"}
+        cancelled: {type: boolean}
+        is_meeting: {type: boolean, description: есть участники}
+        type: {type: string, description: "Single, Occurrence, Exception, RecurringMaster"}
+        recurring: {type: boolean}
+        categories: {type: array, items: {type: string}, description: "категории Outlook; «Общебанковское» — мероприятие банка"}
+        private: {type: boolean}
+    EventDetail:
+      allOf:
+        - $ref: "#/components/schemas/Event"
+        - type: object
+          properties:
+            body: {type: string}
+            required: {type: array, items: {$ref: "#/components/schemas/Person"}}
+            optional: {type: array, items: {$ref: "#/components/schemas/Person"}}
+            rooms: {type: array, items: {$ref: "#/components/schemas/Person"}}
+            series_id: {type: string, nullable: true}
+    Conflict:
+      type: object
+      properties:
+        id: {type: string, nullable: true}
+        subject: {type: string}
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+    Slot:
+      type: object
+      properties:
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+    BusyBlock:
+      type: object
+      properties:
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        busy_type: {type: string, description: "Busy, Tentative, OOF, Free, WorkingElsewhere"}
+        subject: {type: string, description: если владелец разрешил видеть темы}
+        location: {type: string}
+    FreeBusy:
+      type: object
+      description: Либо blocks, либо error
+      properties:
+        blocks: {type: array, items: {$ref: "#/components/schemas/BusyBlock"}}
+        error: {type: string}
+    InviteStatus:
+      type: string
+      enum: [new, seen, done]
+      description: "new — ещё не открывали; seen — открыли; done — ассистент или человек ответил"
+    Invite:
+      type: object
+      properties:
+        id: {type: integer}
+        status: {$ref: "#/components/schemas/InviteStatus"}
+        kind: {type: string, enum: [request, cancel]}
+        subject: {type: string}
+        sender: {type: string}
+        sender_name: {type: string}
+        received_at: {type: string, format: date-time}
+        body: {type: string}
+        start: {type: string, format: date-time, description: только у request}
+        end: {type: string, format: date-time}
+        all_day: {type: boolean}
+        location: {type: string}
+        organizer: {type: string}
+        organizer_name: {type: string}
+        calendar_id: {type: string, nullable: true, description: id встречи в моём календаре}
+        my_response: {type: string}
+        allow_new_time: {type: boolean, description: можно ли предложить другое время}
+        recurring: {type: boolean}
+        required: {type: array, items: {$ref: "#/components/schemas/Person"}}
+        optional: {type: array, items: {$ref: "#/components/schemas/Person"}}
+        answered:
+          type: object
+          nullable: true
+          description: мой ответ через ассистента
+          properties:
+            answer: {type: string, enum: [accept, tentative, decline]}
+            at: {type: string, format: date-time}
+            message: {type: string, nullable: true}
+            proposed_start: {type: string, format: date-time, nullable: true}
+            proposed_end: {type: string, format: date-time, nullable: true}
+        conflicts:
+          type: array
+          nullable: true
+          description: мои пересекающиеся встречи; null — календарь сейчас недоступен
+          items: {$ref: "#/components/schemas/Conflict"}
+    InviteDetail:
+      allOf:
+        - $ref: "#/components/schemas/Invite"
+        - type: object
+          properties:
+            attendees_busy:
+              type: array
+              items:
+                type: object
+                properties:
+                  email: {type: string}
+                  error: {type: string, nullable: true}
+                  conflicts: {type: array, items: {$ref: "#/components/schemas/BusyBlock"}}
+            free_slots: {type: array, items: {$ref: "#/components/schemas/Slot"}}
+    LLMCheck:
+      type: object
+      properties:
+        backend: {type: string, enum: [proxy, serve]}
+        url: {type: string}
+        reachable: {type: boolean}
+        ready: {type: boolean}
+        error: {type: string, nullable: true}
+        hint: {type: string, nullable: true}
+        latency_ms: {type: integer}
+        models: {type: array, nullable: true, items: {type: string}}
+    Health:
+      type: object
+      properties:
+        exchange:
+          type: object
+          properties:
+            state: {type: string, enum: [ok, connecting, error, not_configured]}
+            fake: {type: boolean}
+            server: {type: string, nullable: true}
+            email: {type: string, nullable: true}
+            polling: {type: boolean}
+            last_poll: {type: string, format: date-time, nullable: true}
+            last_ok: {type: string, format: date-time, nullable: true}
+            error: {type: string, nullable: true}
+            hint: {type: string, nullable: true}
+        llm: {$ref: "#/components/schemas/LLMCheck"}
+        invites:
+          type: object
+          additionalProperties: {type: integer}
+          description: число приглашений по статусам
+        errors_24h:
+          type: object
+          additionalProperties: {type: integer}
+        uptime_s: {type: integer}
+    Settings:
+      type: object
+      properties:
+        ews_server: {type: string, description: только DNS-имя, без https://}
+        ews_email: {type: string}
+        ca_bundle: {type: string, description: путь к корневому сертификату}
+        polling_enabled: {type: boolean}
+        poll_seconds: {type: integer, minimum: 5, maximum: 3600}
+        initial_days: {type: integer, minimum: 0, maximum: 60}
+        work_start: {type: string, example: "09:00"}
+        work_end: {type: string, example: "18:00"}
+        work_days: {type: array, items: {type: integer, minimum: 0, maximum: 6}, description: 0 — понедельник}
+        free_slots_count: {type: integer, minimum: 1, maximum: 20}
+        slot_search_days: {type: integer, minimum: 1, maximum: 31}
+        llm_backend: {type: string, enum: [proxy, serve], default: proxy}
+        llm_proxy_url: {type: string, default: "http://127.0.0.1:8766/v1"}
+        llm_serve_url: {type: string, default: "http://127.0.0.1:8765"}
+        llm_model: {type: string, description: пусто — модель по умолчанию прокси}
+        llm_api_key: {type: string, writeOnly: true, description: ключ giga-proxy, если он запущен с --api-key}
+        llm_api_key_set: {type: boolean, readOnly: true}
+        llm_timeout: {type: integer, minimum: 5, maximum: 1800}
+        llm_backends: {type: array, readOnly: true, items: {type: string}}

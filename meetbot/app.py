@@ -1,0 +1,376 @@
+"""HTTP API календаря. Контракт — openapi.yaml в корне репозитория.
+
+Сервис слушает только loopback. Фронт может работать с другого порта localhost (dev-сервер):
+для него открыт CORS только на адреса http://localhost:* и http://127.0.0.1:*.
+Если рядом лежит собранный фронт (каталог web/), он отдаётся с корня.
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler
+from typing import Callable, Dict, List, Optional, Tuple
+
+from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
+from .exchange import CalendarError
+from .llm import BACKENDS, LLMError
+from .slots import parse_iso
+from .worker import Worker, hint_for
+
+MAX_BODY = 1024 * 1024
+LOCAL_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1|\[::1\]):\d{1,5}$")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+
+ROUTES: List[Tuple[str, "re.Pattern", Callable]] = []
+
+
+def route(method: str, pattern: str):
+    rx = re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
+
+    def deco(fn):
+        ROUTES.append((method, rx, fn))
+        return fn
+    return deco
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str, code: str = "bad_request", hint: Optional[str] = None):
+        super().__init__(message)
+        self.status, self.code, self.hint = status, code, hint
+
+
+class Handler(BaseHTTPRequestHandler):
+    worker: Worker = None  # задаёт __main__
+    quiet = True
+
+    def log_message(self, fmt, *args):
+        if not self.quiet:
+            super().log_message(fmt, *args)
+
+    # --- ответы ------------------------------------------------------------------
+    def _cors(self):
+        origin = self.headers.get("Origin") or ""
+        if LOCAL_ORIGIN_RE.match(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _send(self, status: int, body: bytes, ctype: str):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, status: int = 200):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    # --- запрос ------------------------------------------------------------------
+    def _check_host(self):
+        """Защита от DNS rebinding: только Host вида localhost:порт."""
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_port
+        if host not in {"{}:{}".format(h, port) for h in ("127.0.0.1", "localhost", "[::1]")}:
+            raise ApiError(403, "Сервис принимает запросы только на localhost", "forbidden_host")
+        origin = self.headers.get("Origin")
+        if origin and not LOCAL_ORIGIN_RE.match(origin):
+            raise ApiError(403, "Запрос с чужой страницы отклонён", "forbidden_origin")
+
+    def body(self) -> dict:
+        length = self.headers.get("Content-Length") or "0"
+        if not length.isdigit() or int(length) > MAX_BODY:
+            raise ApiError(413, "Слишком большой запрос", "payload_too_large")
+        raw = self.rfile.read(int(length))
+        if raw and self.headers.get_content_type() != "application/json":
+            raise ApiError(415, "Ожидается application/json", "unsupported_media_type")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            raise ApiError(400, "Некорректный JSON", "invalid_json")
+        if not isinstance(data, dict):
+            raise ApiError(400, "Ожидается JSON-объект", "invalid_json")
+        return data
+
+    def query(self) -> Dict[str, str]:
+        return {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
+
+    def period(self, q: Dict[str, str], default_days: int = 7) -> Tuple[datetime, datetime]:
+        try:
+            start = parse_iso(q["start"]) if q.get("start") else _today_start()
+            end = parse_iso(q["end"]) if q.get("end") else start + timedelta(days=default_days)
+        except ValueError:
+            raise ApiError(400, "start и end — время в ISO 8601", "invalid_period")
+        return start, end
+
+    # --- маршрутизация -----------------------------------------------------------
+    def do_OPTIONS(self):
+        self._send(204, b"", "text/plain")
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def _dispatch(self, method: str):
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            self._check_host()
+            if method == "GET" and not path.startswith("/api/"):
+                return self._static(path)
+            for m, rx, fn in ROUTES:
+                match = rx.match(path)
+                if m == method and match:
+                    return fn(self, **match.groupdict())
+            raise ApiError(404, "Нет маршрута {} {}".format(method, path), "not_found")
+        except ApiError as e:
+            err = {"message": str(e), "code": e.code}
+            if e.hint:
+                err["hint"] = e.hint
+            self._json({"error": err}, e.status)
+        except CalendarError as e:
+            self._json({"error": {"message": str(e), "code": "exchange_error",
+                                  "hint": hint_for("exchange", str(e))}}, 502)
+        except LLMError as e:
+            self._json({"error": {"message": str(e), "code": "llm_error", "hint": hint_for("llm", str(e))}}, 502)
+        except ValueError as e:
+            self._json({"error": {"message": str(e), "code": "invalid_request"}}, 400)
+        except KeyError:
+            self._json({"error": {"message": "Не найдено", "code": "not_found"}}, 404)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _static(self, path: str):
+        if not os.path.isdir(WEB_DIR):
+            return self._json({"service": "meetbot", "api": "/api", "docs": "/openapi.yaml"}) if path == "/" \
+                else self._openapi() if path == "/openapi.yaml" else self._json(
+                    {"error": {"message": "Не найдено", "code": "not_found"}}, 404)
+        if path == "/openapi.yaml":
+            return self._openapi()
+        rel = os.path.normpath(urllib.parse.unquote(path).lstrip("/")) or "index.html"
+        full = os.path.join(WEB_DIR, rel)
+        if rel.startswith("..") or not os.path.isfile(full):
+            full = os.path.join(WEB_DIR, "index.html")  # SPA: неизвестные пути отдают приложение
+        with open(full, "rb") as f:
+            self._send(200, f.read(), mimetypes.guess_type(full)[0] or "application/octet-stream")
+
+    def _openapi(self):
+        path = os.path.join(os.path.dirname(WEB_DIR), "openapi.yaml")
+        with open(path, "rb") as f:
+            self._send(200, f.read(), "application/yaml; charset=utf-8")
+
+    # --- состояние и настройки -------------------------------------------------
+    @route("GET", "/api/health")
+    def health(self):
+        self._json(self.worker.health())
+
+    @route("GET", "/api/settings")
+    def get_settings(self):
+        self._json(public_settings(self.worker.db.settings()))
+
+    @route("PUT", "/api/settings")
+    def put_settings(self):
+        old = self.worker.db.settings()
+        values = clean_settings(self.body(), old)
+        self.worker.db.save_settings(values)
+        if any(values.get(k, old[k]) != old[k] for k in ("ews_server", "ews_email", "ca_bundle")):
+            self.worker.reset_source()
+        self.worker._llm_cache = (0.0, None)
+        self._json(public_settings(self.worker.db.settings()))
+
+    @route("POST", "/api/settings/test")
+    def test_exchange(self):
+        self.worker.reset_source()
+        self._json({"ok": True, "message": self.worker._call(lambda src: src.test())})
+
+    @route("GET", "/api/me")
+    def me(self):
+        self._json({"email": self.worker._call(lambda src: src.me()), "fake": self.worker.fake})
+
+    # --- свой календарь ----------------------------------------------------------
+    @route("GET", "/api/events")
+    def events(self):
+        start, end = self.period(self.query())
+        self._json({"start": _iso(start), "end": _iso(end), "events": self.worker.events(start, end)})
+
+    @route("GET", "/api/event")
+    def event(self):
+        event_id = self.query().get("id")
+        if not event_id:
+            raise ApiError(400, "Нужен параметр id", "missing_id")
+        self._json(self.worker.event(event_id))
+
+    # --- приглашения -------------------------------------------------------------
+    @route("GET", "/api/invites")
+    def invites(self):
+        q = self.query()
+        self._json({"invites": self.worker.invites(q.get("status") or None, q.get("kind") or None)})
+
+    @route("GET", "/api/invites/{iid}")
+    def invite(self, iid):
+        if not iid.isdigit():
+            raise ApiError(404, "Приглашение не найдено", "not_found")
+        self._json(self.worker.invite(int(iid)))
+
+    @route("POST", "/api/invites/{iid}/status")
+    def invite_status(self, iid):
+        status = self.body().get("status")
+        if not iid.isdigit() or not self.worker.db.set_invite_status(int(iid), str(status)):
+            raise ApiError(404, "Приглашение не найдено", "not_found")
+        self._json(self.worker.db.invite(int(iid)))
+
+    @route("POST", "/api/invites/{iid}/respond")
+    def invite_respond(self, iid):
+        if not iid.isdigit():
+            raise ApiError(404, "Приглашение не найдено", "not_found")
+        b = self.body()
+        try:
+            ps = parse_iso(b["proposed_start"]) if b.get("proposed_start") else None
+            pe = parse_iso(b["proposed_end"]) if b.get("proposed_end") else None
+        except (TypeError, ValueError):
+            raise ApiError(400, "proposed_start и proposed_end — время ISO", "invalid_request")
+        self._json(self.worker.respond(int(iid), str(b.get("answer") or ""), str(b.get("message") or ""), ps, pe))
+
+    @route("POST", "/api/meetings")
+    def create_meeting(self):
+        b = self.body()
+        try:
+            start, end = parse_iso(b["start"]), parse_iso(b["end"])
+        except (KeyError, TypeError, ValueError):
+            raise ApiError(400, "start и end — время ISO", "invalid_request")
+        attendees, optional = b.get("attendees") or [], b.get("optional") or []
+        if not isinstance(attendees, list) or not isinstance(optional, list):
+            raise ApiError(400, "attendees и optional — списки адресов", "invalid_request")
+        event = self.worker.create_meeting(str(b.get("subject") or ""), start, end, attendees, optional,
+                                           str(b.get("room") or ""), str(b.get("location") or ""), str(b.get("body") or ""))
+        self._json(event, 201)
+
+    @route("POST", "/api/poll")
+    def poll(self):
+        added = self.worker.poll_once()
+        self._json({"added": added, "error": self.worker.status["last_error"]})
+
+    # --- люди, окна, переговорные -------------------------------------------------
+    @route("GET", "/api/freebusy")
+    def free_busy(self):
+        q = self.query()
+        start, end = self.period(q, 1)
+        emails = [e for e in (q.get("emails") or "").split(",") if e.strip()]
+        self._json({"start": _iso(start), "end": _iso(end), "people": self.worker.free_busy(emails, start, end)})
+
+    @route("GET", "/api/calendars/shared")
+    def shared(self):
+        q = self.query()
+        start, end = self.period(q)
+        self._json(dict(self.worker.shared(q.get("email") or "", start, end), email=q.get("email")))
+
+    @route("POST", "/api/slots")
+    def slots(self):
+        b = self.body()
+        try:
+            duration = int(b.get("duration") or 30)
+            start_from = parse_iso(b["from"]) if b.get("from") else None
+            days = int(b["days"]) if b.get("days") else None
+            count = max(1, min(int(b["count"]), 20)) if b.get("count") else None
+        except (TypeError, ValueError):
+            raise ApiError(400, "duration, days и count — числа, from — время ISO", "invalid_request")
+        attendees = b.get("attendees") or []
+        if not isinstance(attendees, list):
+            raise ApiError(400, "attendees — список адресов", "invalid_request")
+        self._json(self.worker.find_slots(attendees, duration, start_from, days, count,
+                                          b.get("include_me", True) is not False))
+
+    @route("GET", "/api/rooms")
+    def rooms(self):
+        self._json({"lists": self.worker.rooms()})
+
+    # --- модель ------------------------------------------------------------------
+    @route("GET", "/api/llm/check")
+    def llm_check(self):
+        self.worker._llm_cache = (0.0, None)
+        self._json(self.worker.check_llm())
+
+    @route("POST", "/api/llm/test")
+    def llm_test(self):
+        prompt = str(self.body().get("prompt") or "Ответь одним словом: работает?")[:2000]
+        started = datetime.now(timezone.utc)
+        text = self.worker.llm().complete(prompt)
+        self._json({"backend": self.worker.db.settings()["llm_backend"], "response": text,
+                    "elapsed_ms": int((datetime.now(timezone.utc) - started).total_seconds() * 1000)})
+
+
+# --- настройки ----------------------------------------------------------------------
+def public_settings(s: dict) -> dict:
+    out = {k: v for k, v in s.items() if k not in SECRET_SETTINGS}
+    out.update({k + "_set": bool(s[k]) for k in SECRET_SETTINGS})
+    out["llm_backends"] = list(BACKENDS)
+    return out
+
+
+def clean_settings(body: dict, old: dict) -> dict:
+    """Проверенные значения из формы. Неизвестные ключи — ошибка, чтобы фронт не терял поля молча."""
+    unknown = set(body) - set(DEFAULT_SETTINGS) - {k + "_set" for k in SECRET_SETTINGS} - {"llm_backends"}
+    if unknown:
+        raise ApiError(400, "Неизвестные настройки: " + ", ".join(sorted(unknown)), "unknown_settings")
+    out = {}
+    for key, value in body.items():
+        if key not in DEFAULT_SETTINGS:
+            continue
+        default = DEFAULT_SETTINGS[key]
+        if key in SECRET_SETTINGS and value in (None, ""):
+            continue  # пустое поле секрета — оставить как было
+        if isinstance(default, bool):
+            if not isinstance(value, bool):
+                raise ApiError(400, "{} — true или false".format(key), "invalid_settings")
+        elif isinstance(default, int):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ApiError(400, "{} — целое число".format(key), "invalid_settings")
+        elif isinstance(default, list):
+            if not isinstance(value, list) or not all(isinstance(d, int) and 0 <= d <= 6 for d in value) or not value:
+                raise ApiError(400, "{} — дни недели числами 0–6 (0 — понедельник)".format(key), "invalid_settings")
+            value = sorted(set(value))
+        elif not isinstance(value, str):
+            raise ApiError(400, "{} — строка".format(key), "invalid_settings")
+        else:
+            value = value.strip()
+        out[key] = value
+    merged = dict(old, **out)
+    limits = {"poll_seconds": (5, 3600), "initial_days": (0, 60), "free_slots_count": (1, 20),
+              "slot_search_days": (1, 31), "llm_timeout": (5, 1800)}
+    for key, (lo, hi) in limits.items():
+        if not lo <= merged[key] <= hi:
+            raise ApiError(400, "{} — от {} до {}".format(key, lo, hi), "invalid_settings")
+    for key in ("work_start", "work_end"):
+        if not TIME_RE.match(merged[key]):
+            raise ApiError(400, "{} — время ЧЧ:ММ".format(key), "invalid_settings")
+    if merged["work_start"] >= merged["work_end"]:
+        raise ApiError(400, "Рабочий день должен заканчиваться позже, чем начинается", "invalid_settings")
+    if merged["llm_backend"] not in BACKENDS:
+        raise ApiError(400, "llm_backend — proxy или serve", "invalid_settings")
+    for key in ("llm_proxy_url", "llm_serve_url"):
+        if not re.match(r"^https?://[^\s/]+", merged[key]):
+            raise ApiError(400, "{} — адрес http(s)://…".format(key), "invalid_settings")
+    if merged["ews_server"] and not re.fullmatch(r"[a-zA-Z0-9.-]+", merged["ews_server"]):
+        raise ApiError(400, "Сервер Exchange — только DNS-имя, без https://", "invalid_settings")
+    return out
+
+
+def _today_start() -> datetime:
+    local = datetime.now().astimezone()
+    return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")

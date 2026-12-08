@@ -1,0 +1,178 @@
+"""SQLite: настройки, состояние опроса, приглашения и ошибки сервисов."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    # Exchange
+    "ews_server": "",
+    "ews_email": "",
+    "ca_bundle": "",
+    "polling_enabled": True,
+    "poll_seconds": 30,
+    "initial_days": 3,
+    # рабочее время для поиска окон (пока своё; потом — из системы Х)
+    "work_start": "09:00",
+    "work_end": "18:00",
+    "work_days": [0, 1, 2, 3, 4],
+    "free_slots_count": 5,
+    "slot_search_days": 14,
+    # модель: giga-proxy по умолчанию, gigacode-serve по выбору
+    "llm_backend": "proxy",
+    "llm_proxy_url": "http://127.0.0.1:8766/v1",
+    "llm_serve_url": "http://127.0.0.1:8765",
+    "llm_model": "",
+    "llm_api_key": "",
+    "llm_timeout": 120,
+}
+SECRET_SETTINGS = ("llm_api_key",)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL UNIQUE,
+    item_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    organizer TEXT NOT NULL DEFAULT '',
+    start TEXT,
+    "end" TEXT,
+    received_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new',
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS invites_received ON invites(received_at);
+CREATE TABLE IF NOT EXISTS service_errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    at TEXT NOT NULL,
+    resolved INTEGER NOT NULL DEFAULT 0
+);
+"""
+INVITE_STATUSES = ("new", "seen", "done")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.executescript(SCHEMA)
+            self._conn.commit()
+
+    def _q(self, sql: str, args=()) -> List[sqlite3.Row]:
+        with self._lock:
+            cur = self._conn.execute(sql, args)
+            rows = cur.fetchall()
+            self._conn.commit()
+            return rows
+
+    # --- настройки и состояние ----------------------------------------------
+    def settings(self) -> Dict[str, Any]:
+        out = dict(DEFAULT_SETTINGS)
+        for row in self._q("SELECT key, value FROM settings"):
+            if row["key"] in out:
+                out[row["key"]] = json.loads(row["value"])
+        return out
+
+    def save_settings(self, values: Dict[str, Any]) -> None:
+        with self._lock:
+            for key, value in values.items():
+                if key in DEFAULT_SETTINGS:
+                    self._conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                                       (key, json.dumps(value, ensure_ascii=False)))
+            self._conn.commit()
+
+    def get_state(self, key: str, default=None):
+        rows = self._q("SELECT value FROM state WHERE key = ?", (key,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_state(self, key: str, value) -> None:
+        self._q("INSERT OR REPLACE INTO state(key, value) VALUES (?, ?)", (key, json.dumps(value, ensure_ascii=False)))
+
+    # --- приглашения ------------------------------------------------------------
+    def add_invite(self, inv: dict) -> Optional[int]:
+        """Новое приглашение или None, если оно уже есть (дедуп по Message-ID)."""
+        with self._lock:
+            cur = self._conn.execute(
+                'INSERT OR IGNORE INTO invites(message_id, item_id, kind, subject, organizer, start, "end", '
+                "received_at, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (inv["message_id"], inv["item_id"], inv["kind"], inv.get("subject", ""),
+                 inv.get("organizer") or inv.get("sender", ""), inv.get("start"), inv.get("end"),
+                 inv["received_at"], json.dumps(inv, ensure_ascii=False), now_iso()))
+            self._conn.commit()
+            return cur.lastrowid if cur.rowcount else None
+
+    def invites(self, status: Optional[str] = None, kind: Optional[str] = None, limit: int = 200) -> List[dict]:
+        sql, args = "SELECT * FROM invites WHERE 1=1", []
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        if kind:
+            sql += " AND kind = ?"
+            args.append(kind)
+        sql += " ORDER BY received_at DESC LIMIT ?"
+        args.append(limit)
+        return [_invite_row(r) for r in self._q(sql, args)]
+
+    def invite(self, iid: int) -> Optional[dict]:
+        rows = self._q("SELECT * FROM invites WHERE id = ?", (iid,))
+        return _invite_row(rows[0]) if rows else None
+
+    def set_invite_status(self, iid: int, status: str) -> bool:
+        if status not in INVITE_STATUSES:
+            raise ValueError("Статус: " + ", ".join(INVITE_STATUSES))
+        with self._lock:
+            cur = self._conn.execute("UPDATE invites SET status = ? WHERE id = ?", (status, iid))
+            self._conn.commit()
+            return bool(cur.rowcount)
+
+    def update_invite(self, iid: int, status: str, changes: dict) -> Optional[dict]:
+        """Новый статус и поля приглашения (например, мой ответ)."""
+        if status not in INVITE_STATUSES:
+            raise ValueError("Статус: " + ", ".join(INVITE_STATUSES))
+        with self._lock:
+            rows = self._conn.execute("SELECT data FROM invites WHERE id = ?", (iid,)).fetchall()
+            if not rows:
+                return None
+            data = dict(json.loads(rows[0]["data"]), **changes)
+            self._conn.execute("UPDATE invites SET status = ?, data = ? WHERE id = ?",
+                               (status, json.dumps(data, ensure_ascii=False), iid))
+            self._conn.commit()
+        return self.invite(iid)
+
+    def invite_counts(self) -> Dict[str, int]:
+        return {r["status"]: r["n"] for r in self._q("SELECT status, COUNT(*) AS n FROM invites GROUP BY status")}
+
+    # --- ошибки сервисов ----------------------------------------------------------
+    def record_service_error(self, source: str, message: str) -> None:
+        self._q("INSERT INTO service_errors(source, message, at) VALUES (?, ?, ?)", (source, message[:2000], now_iso()))
+
+    def resolve_service_errors(self, source: str) -> None:
+        self._q("UPDATE service_errors SET resolved = 1 WHERE source = ? AND resolved = 0", (source,))
+
+    def errors_last_day(self) -> Dict[str, int]:
+        since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+        return {r["source"]: r["n"] for r in self._q(
+            "SELECT source, COUNT(*) AS n FROM service_errors WHERE at >= ? GROUP BY source", (since,))}
+
+
+def _invite_row(row: sqlite3.Row) -> dict:
+    data = json.loads(row["data"])
+    data.update(id=row["id"], status=row["status"], stored_at=row["created_at"])
+    return data

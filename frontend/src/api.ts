@@ -1,0 +1,212 @@
+// Клиент meetbot API (см. ../openapi.yaml). Все времена от сервера — ISO в UTC.
+
+export interface Person { email: string; name: string; response?: string }
+
+export interface CalEvent {
+  id: string | null
+  subject: string
+  start: string
+  end: string
+  all_day: boolean
+  location: string
+  organizer: string
+  organizer_name: string
+  my_response: string
+  free_busy: string
+  cancelled: boolean
+  is_meeting: boolean
+  type: string
+  recurring: boolean
+  categories: string[]
+  private: boolean
+}
+
+export interface EventDetail extends CalEvent {
+  body: string
+  required: Person[]
+  optional: Person[]
+  rooms: Person[]
+  series_id: string | null
+}
+
+export interface Conflict { id: string | null; subject: string; start: string; end: string }
+export interface Slot { start: string; end: string }
+export interface BusyBlock { start: string; end: string; busy_type: string; subject?: string; location?: string }
+
+export type InviteStatus = 'new' | 'seen' | 'done'
+
+export interface Invite {
+  id: number
+  status: InviteStatus
+  kind: 'request' | 'cancel'
+  subject: string
+  sender: string
+  sender_name: string
+  received_at: string
+  body: string
+  start?: string
+  end?: string
+  all_day?: boolean
+  location?: string
+  organizer?: string
+  organizer_name?: string
+  calendar_id?: string | null
+  my_response?: string
+  allow_new_time?: boolean
+  recurring?: boolean
+  required: Person[]
+  optional: Person[]
+  conflicts: Conflict[] | null
+  answered?: {
+    answer: Answer
+    at: string
+    message: string | null
+    proposed_start: string | null
+    proposed_end: string | null
+  } | null
+}
+
+export type Answer = 'accept' | 'tentative' | 'decline'
+
+export interface NewMeeting {
+  subject: string
+  start: string
+  end: string
+  attendees: string[]
+  optional?: string[]
+  room?: string
+  location?: string
+  body?: string
+}
+
+export interface InviteDetail extends Invite {
+  attendees_busy: { email: string; error: string | null; conflicts: BusyBlock[] }[]
+  free_slots: Slot[]
+}
+
+export interface LLMCheck {
+  backend: 'proxy' | 'serve'
+  url: string
+  reachable: boolean
+  ready: boolean
+  error: string | null
+  hint: string | null
+  latency_ms?: number
+  models: string[] | null
+}
+
+export interface Health {
+  exchange: {
+    state: 'ok' | 'connecting' | 'error' | 'not_configured'
+    fake: boolean
+    server: string | null
+    email: string | null
+    polling: boolean
+    last_poll: string | null
+    last_ok: string | null
+    error: string | null
+    hint: string | null
+  }
+  llm: LLMCheck
+  invites: Record<string, number>
+  errors_24h: Record<string, number>
+  uptime_s: number
+}
+
+export interface Settings {
+  ews_server: string
+  ews_email: string
+  ca_bundle: string
+  polling_enabled: boolean
+  poll_seconds: number
+  initial_days: number
+  work_start: string
+  work_end: string
+  work_days: number[]
+  free_slots_count: number
+  slot_search_days: number
+  llm_backend: 'proxy' | 'serve'
+  llm_proxy_url: string
+  llm_serve_url: string
+  llm_model: string
+  llm_api_key?: string
+  llm_api_key_set?: boolean
+  llm_timeout: number
+  llm_backends?: string[]
+}
+
+export interface RoomList { email: string; name: string; rooms: { email: string; name: string }[] }
+
+export interface SlotsResult {
+  slots: Slot[]
+  attendees: { email: string; ok: boolean; error: string | null; busy_count: number }[]
+}
+
+export class ApiError extends Error {
+  code: string
+  hint?: string
+  constructor(message: string, code: string, hint?: string) {
+    super(message)
+    this.code = code
+    this.hint = hint
+  }
+}
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError('meetbot недоступен', 'network', 'Запустите: python3 -m meetbot (или --fake для тестового календаря)')
+  }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const e = data?.error ?? {}
+    throw new ApiError(e.message ?? `HTTP ${res.status}`, e.code ?? 'http', e.hint)
+  }
+  return data as T
+}
+
+const q = (params: Record<string, string | undefined>) => {
+  const s = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) s.set(k, v)
+  const str = s.toString()
+  return str ? `?${str}` : ''
+}
+
+export const api = {
+  health: () => req<Health>('GET', '/api/health'),
+  me: () => req<{ email: string; fake: boolean }>('GET', '/api/me'),
+  settings: () => req<Settings>('GET', '/api/settings'),
+  saveSettings: (s: Partial<Settings>) => req<Settings>('PUT', '/api/settings', s),
+  testExchange: () => req<{ ok: boolean; message: string }>('POST', '/api/settings/test'),
+  events: (start: Date, end: Date) =>
+    req<{ start: string; end: string; events: CalEvent[] }>('GET', `/api/events${q({ start: start.toISOString(), end: end.toISOString() })}`),
+  event: (id: string) => req<EventDetail>('GET', `/api/event${q({ id })}`),
+  shared: (email: string, start: Date, end: Date) =>
+    req<{ email: string; mode: 'full' | 'busy' | 'none'; error: string | null; events: CalEvent[] }>(
+      'GET', `/api/calendars/shared${q({ email, start: start.toISOString(), end: end.toISOString() })}`),
+  invites: (status?: InviteStatus) => req<{ invites: Invite[] }>('GET', `/api/invites${q({ status })}`),
+  invite: (id: number) => req<InviteDetail>('GET', `/api/invites/${id}`),
+  setInviteStatus: (id: number, status: InviteStatus) => req<Invite>('POST', `/api/invites/${id}/status`, { status }),
+  respond: (id: number, p: { answer: Answer; message?: string; proposed_start?: string; proposed_end?: string }) =>
+    req<Invite>('POST', `/api/invites/${id}/respond`, p),
+  createMeeting: (m: NewMeeting) => req<CalEvent>('POST', '/api/meetings', m),
+  poll: () => req<{ added: number; error: string | null }>('POST', '/api/poll'),
+  freebusy: (emails: string[], start: Date, end: Date) =>
+    req<{ start: string; end: string; people: Record<string, { blocks?: BusyBlock[]; error?: string }> }>(
+      'GET', `/api/freebusy${q({ emails: emails.join(','), start: start.toISOString(), end: end.toISOString() })}`),
+  slots: (p: { attendees: string[]; duration: number; from?: string; days?: number; count?: number }) =>
+    req<SlotsResult>('POST', '/api/slots', p),
+  rooms: () => req<{ lists: RoomList[] }>('GET', '/api/rooms'),
+  llmCheck: () => req<LLMCheck>('GET', '/api/llm/check'),
+}
+
+export const BANK_CATEGORY = 'Общебанковское'
+export const isBank = (e: { categories?: string[] }) => !!e.categories?.includes(BANK_CATEGORY)
+/** Приглашение, на которое я ещё не ответил, — рисуется пунктиром. */
+export const isPending = (e: CalEvent) => e.my_response === 'NoResponseReceived' || e.my_response === 'Unknown'
