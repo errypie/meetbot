@@ -16,6 +16,7 @@ interface Props {
   onPropose: (inv: Invite, answer: 'tentative' | 'decline') => void
   onRespond: (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }, send?: boolean) => Promise<unknown>
   onHide: (inv: Invite) => void
+  onRemoveCancelled: (inv: Invite) => Promise<unknown>
   /** Открыть встречу в панели справа: описание, все участники */
   onOpen: (inv: Invite) => void
   onRefresh: () => void
@@ -89,9 +90,9 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         <span>Ассистент: {dec ? dec.reason : advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
       </div>
       {inv.auto_error && <div className="hint bad">Авто-ответ не отправлен: {inv.auto_error}</div>}
-      {inv.kind === 'request' && !declining && (
-        <button className="link muted silent" disabled={busy} onClick={silent}
-          title="Встреча появится в календаре принятой, организатор ответа не получит">Принять без ответа</button>
+      {inv.kind === 'request' && !declining && !(dec?.answer === 'accept' && dec.send === false) && (
+        <button className="btn silent-btn" disabled={busy} onClick={silent}
+          title="Встреча появится в календаре принятой, организатор письма не получит">Принять без ответа</button>
       )}
       {declining ? (
         <div className="reply">
@@ -106,15 +107,21 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
       ) : (
       <div className="acts">
         {inv.kind === 'cancel' ? (
-          <button className="main" onClick={() => p.onHide(inv)}>Понятно</button>
+          <>
+            <button disabled={busy} onClick={() => p.onHide(inv)}>Скрыть</button>
+            <button className="main danger" disabled={busy} onClick={() => { setBusy(true); p.onRemoveCancelled(inv).finally(() => setBusy(false)) }}>
+              {busy ? <Dots size={5} count={3} /> : 'Удалить из календаря'}
+            </button>
+          </>
         ) : dec ? (
           <>
             {dec.answer !== 'decline' && <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>}
-            {dec.answer !== 'accept' && <button disabled={busy} onClick={() => send('accept')}>Принять</button>}
+            {(dec.answer !== 'accept' || dec.send === false) && <button disabled={busy} onClick={() => send('accept')}>Принять</button>}
             <button className={`main${dec.answer === 'decline' ? ' danger' : ''}`} disabled={busy}
-              onClick={() => send(dec.answer, dec.message || undefined, dec.proposed)}
-              title={dec.message ? `Комментарий: ${dec.message}` : ''}>
-              {busy ? <Dots size={5} count={3} /> : dec.proposed ? `Предложить ${shortDay(new Date(dec.proposed.start))}, ${range(new Date(dec.proposed.start), new Date(dec.proposed.end))}`
+              onClick={() => dec.send === false ? silent() : send(dec.answer, dec.message || undefined, dec.proposed)}
+              title={dec.send === false ? 'Встреча появится в календаре принятой, организатор письма не получит' : dec.message ? `Комментарий: ${dec.message}` : ''}>
+              {busy ? <Dots size={5} count={3} /> : dec.send === false ? 'Принять без ответа'
+                : dec.proposed ? `Предложить ${shortDay(new Date(dec.proposed.start))}, ${range(new Date(dec.proposed.start), new Date(dec.proposed.end))}`
                 : { accept: 'Принять', tentative: 'Под вопросом', decline: 'Отклонить' }[dec.answer]}
             </button>
           </>
@@ -165,7 +172,7 @@ export function Invites({ invites, onRefresh, loaded = true, ...p }: Props) {
           {auto.map(i => (
             <button key={i.id} className="auto-row" onClick={() => p.onOpen(i)}>
               <i className="cdot" style={{ background: i.category_color ?? 'var(--outline)' }} />
-              <span><b>{i.subject}</b><small>{{ accept: 'принято', tentative: 'под вопросом', decline: 'отклонено' }[i.answered!.answer]}
+              <span><b>{i.subject}</b><small>{{ accept: i.answered?.sent === false ? 'принято без ответа' : 'принято', tentative: 'под вопросом', decline: 'отклонено' }[i.answered!.answer]}
                 {i.answered?.proposed_start ? ', предложено другое время' : ''} · {i.category}</small></span>
             </button>
           ))}

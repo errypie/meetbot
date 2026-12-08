@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { photoUrl, type Person } from '../api'
+import { BuildingIco } from './icons'
 
 const missing = new Set<string>()  // у кого фото нет — больше не спрашиваем до перезагрузки
 
@@ -76,7 +77,7 @@ export function PeopleBlock({ required, optional, rooms = [], organizer }: {
           <ul className="pp-list">{all.filter(x => groupOf(x.p.response) === k).map(row)}</ul>
         </details>
       ))}
-      {rooms.length > 0 && <div className="rooms">🏢 {rooms.map(r => r.name || r.email).join(', ')}</div>}
+      {rooms.length > 0 && <div className="rooms"><BuildingIco size={13} /> {rooms.map(r => r.name || r.email).join(', ')}</div>}
     </div>
   )
 }

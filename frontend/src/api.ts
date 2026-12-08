@@ -30,13 +30,19 @@ export interface CalEvent {
   color?: string | null
   /** Встреча из календаря коллеги (адрес владельца): ответить на неё нельзя, только посмотреть */
   owner?: string
+  /** Напоминание за N минут до начала (null — без напоминания) */
+  reminder?: number | null
 }
+
+export interface Attachment { id: string; name: string; size: number; content_type: string }
+export interface Recurrence { freq: 'daily' | 'weekly' | 'monthly'; interval?: number; count?: number; until?: string; weekdays?: number[] }
 
 export interface EventDetail extends CalEvent {
   body: string
   /** Описание в виде Outlook для iframe srcdoc, картинки из интернета включены */
   doc: string | null
   blocked: number
+  attachments?: Attachment[]
   required: Person[]
   optional: Person[]
   rooms: Person[]
@@ -103,6 +109,7 @@ export interface Invite {
 
 export interface Decision {
   answer: Answer
+  send?: boolean
   proposed: Slot | null
   message: string
   auto: boolean
@@ -116,13 +123,14 @@ export interface Category {
   words: string[]
   organizers: string[]
   prompt: string
-  when_free: '' | 'accept' | 'tentative'
-  when_busy: '' | 'tentative' | 'decline' | 'propose'
+  when_free: '' | 'accept' | 'accept_silent' | 'tentative'
+  when_busy: '' | 'accept_silent' | 'tentative' | 'decline' | 'propose'
   mode: 'suggest' | 'auto'
   message: string
 }
 
 export type Answer = 'accept' | 'tentative' | 'decline'
+export type FreeBusy = 'Free' | 'Tentative' | 'Busy' | 'OOF' | 'WorkingElsewhere'
 
 export interface NewMeeting {
   subject: string
@@ -135,6 +143,31 @@ export interface NewMeeting {
   body?: string
   /** Видеовстреча Jazz: моя ссылка из настроек попадёт в место и текст */
   online?: boolean
+  all_day?: boolean
+  free_busy?: FreeBusy
+  private?: boolean
+  reminder?: number | null
+  categories?: string[]
+  recurrence?: Recurrence | null
+}
+
+export interface EventPatch extends Partial<NewMeeting> {
+  id: string
+  scope?: 'occurrence' | 'series'
+}
+
+export interface ParsedLLM {
+  used_llm: boolean
+  subject?: string
+  duration?: number
+  attendees?: string[]
+  optional?: string[]
+  from_date?: string
+  days?: number
+  all_day?: boolean
+  online?: boolean
+  body?: string
+  recurrence?: Recurrence | null
 }
 
 export interface InviteDetail extends Invite {
@@ -247,7 +280,14 @@ export const api = {
   testExchange: () => req<{ ok: boolean; message: string }>('POST', '/api/settings/test'),
   events: (start: Date, end: Date) =>
     req<{ start: string; end: string; events: CalEvent[] }>('GET', `/api/events${q({ start: start.toISOString(), end: end.toISOString() })}`),
+  searchEvents: (query: string) =>
+    req<{ events: CalEvent[] }>('GET', `/api/events/search${q({ q: query })}`),
   event: (id: string) => req<EventDetail>('GET', `/api/event${q({ id })}`),
+  updateEvent: (p: EventPatch) => req<CalEvent>('PATCH', '/api/event', p),
+  deleteEvent: (id: string, scope: 'occurrence' | 'series' = 'occurrence', message?: string) =>
+    req<{ deleted: boolean; cancelled?: boolean }>('DELETE', `/api/event${q({ id, scope, message: message || undefined })}`),
+  respondEvent: (p: { id: string; answer: Answer; message?: string; proposed_start?: string; proposed_end?: string; send?: boolean; scope?: 'occurrence' | 'series' }) =>
+    req<{ id: string; my_response: string; sent: boolean }>('POST', '/api/event/respond', p),
   categories: () => req<{ categories: Category[] }>('GET', '/api/categories'),
   saveCategories: (categories: Category[]) => req<{ categories: Category[] }>('PUT', '/api/categories', { categories }),
   triage: () => req<{ updated: number; sent: number }>('POST', '/api/invites/triage'),
@@ -257,9 +297,12 @@ export const api = {
   invites: (status?: InviteStatus) => req<{ invites: Invite[] }>('GET', `/api/invites${q({ status })}`),
   invite: (id: number) => req<InviteDetail>('GET', `/api/invites/${id}`),
   setInviteStatus: (id: number, status: InviteStatus) => req<Invite>('POST', `/api/invites/${id}/status`, { status }),
+  removeCancelledInvite: (id: number) => req<Invite>('POST', `/api/invites/${id}/remove`, {}),
   respond: (id: number, p: { answer: Answer; message?: string; proposed_start?: string; proposed_end?: string; send?: boolean }) =>
     req<Invite>('POST', `/api/invites/${id}/respond`, p),
   createMeeting: (m: NewMeeting) => req<CalEvent>('POST', '/api/meetings', m),
+  parseCommandLLM: (text: string, known_people: Person[]) =>
+    req<ParsedLLM>('POST', '/api/assistant/parse', { text, known_people }),
   poll: () => req<{ added: number; error: string | null }>('POST', '/api/poll'),
   freebusy: (emails: string[], start: Date, end: Date) =>
     req<{ start: string; end: string; people: Record<string, PersonBusy> }>(
@@ -277,3 +320,5 @@ export const isBank = (e: { categories?: string[] }) => !!e.categories?.includes
 export const isPending = (e: CalEvent) => e.my_response === 'NoResponseReceived' || e.my_response === 'Unknown'
 
 export const photoUrl = (email: string) => `/api/photo${q({ email: email.toLowerCase() })}`
+export const attachmentUrl = (eventId: string, attachmentId: string) =>
+  `/api/attachment${q({ event_id: eventId, attachment_id: attachmentId })}`

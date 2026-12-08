@@ -144,9 +144,78 @@ class Api(unittest.TestCase):
         fb = self.call("GET", "/api/freebusy?emails=room-k32-301@sigma.example.ru&start={}&end={}".format(
             urllib.request.quote(slot["start"]), urllib.request.quote(slot["end"])))[1]
         self.assertIn("Синк по релизу", [b["subject"] for b in fb["people"]["room-k32-301@sigma.example.ru"]["blocks"]])
-        for bad in (dict(body, subject=" "), dict(body, attendees=[ME]), dict(body, end=body["start"]),
+        for bad in (dict(body, subject=" "), dict(body, end=body["start"]),
                     dict(body, attendees=["nope"]), dict(body, start="вчера")):
             self.assertEqual(self.call("POST", "/api/meetings", bad)[0], 400, bad)
+
+    def test_personal_event_edit_delete_recurrence_and_search(self):
+        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
+        status, ev, _ = self.call("POST", "/api/meetings", {
+            "subject": "Фокус-время", "start": tomorrow.isoformat(),
+            "end": (tomorrow + timedelta(hours=1)).isoformat(),
+            "attendees": [], "free_busy": "OOF", "private": True, "reminder": 10,
+            "categories": ["Личное"], "recurrence": {"freq": "weekly", "interval": 1, "count": 3},
+        })
+        self.assertEqual(status, 201, ev)
+        self.assertEqual((ev["free_busy"], ev["private"], ev["reminder"], ev["recurring"]), ("OOF", True, 10, True))
+        # поиск находит созданную встречу
+        st_s, found, _ = self.call("GET", "/api/events/search?q=" + urllib.request.quote("Фокус"))
+        self.assertEqual(st_s, 200)
+        self.assertTrue(any(e["id"] == ev["id"] for e in found["events"]))
+        # редактирование встречи
+        st_p, upd, _ = self.call("PATCH", "/api/event", {
+            "id": ev["id"], "subject": "Фокус-время (обновлено)", "free_busy": "Free", "reminder": None,
+        })
+        self.assertEqual(st_p, 200, upd)
+        self.assertEqual((upd["subject"], upd["free_busy"], upd["reminder"]), ("Фокус-время (обновлено)", "Free", None))
+        # удаление всей серии
+        st_d, deleted, _ = self.call("DELETE", "/api/event?id=" + urllib.request.quote(ev["id"]) + "&scope=series")
+        self.assertEqual(st_d, 200, deleted)
+        self.assertTrue(deleted["deleted"])
+
+    def test_event_direct_respond_and_accept_silent_category(self):
+        # прямой ответ на любую встречу в календаре (в т.ч. без отправки письма)
+        self.call("POST", "/api/poll", {})
+        inv = self.call("GET", "/api/invites")[1]["invites"][0]
+        sent_before = len(self.fake.sent)
+        st, res, _ = self.call("POST", "/api/event/respond", {
+            "id": inv["calendar_id"], "answer": "accept", "send": False,
+        })
+        self.assertEqual(st, 200, res)
+        self.assertEqual((res["my_response"], res["sent"]), ("Accept", False))
+        self.assertEqual(len(self.fake.sent), sent_before)
+        # accept_silent как целевое действие в категории
+        old_cats = self.call("GET", "/api/categories")[1]["categories"]
+        try:
+            st_c, cats_res, _ = self.call("PUT", "/api/categories", {"categories": [{
+                "name": "Тихие", "color": "#0070eb", "outlook": [], "words": ["синк"], "organizers": [],
+                "prompt": "", "when_free": "accept_silent", "when_busy": "accept_silent",
+                "mode": "suggest", "message": "",
+            }]})
+            self.assertEqual(st_c, 200, cats_res)
+            self.assertEqual(cats_res["categories"][0]["when_free"], "accept_silent")
+            self.assertEqual(cats_res["categories"][0]["when_busy"], "accept_silent")
+            dec = cats.decide(cats_res["categories"][0], False, None)
+            self.assertEqual((dec["answer"], dec["send"]), ("accept", False))
+        finally:
+            self.call("PUT", "/api/categories", {"categories": old_cats})
+
+    def test_attachment_download(self):
+        now = datetime.now(timezone.utc)
+        evs = self.call("GET", "/api/events?start={}&end={}".format(
+            urllib.request.quote((now - timedelta(days=7)).isoformat()),
+            urllib.request.quote((now + timedelta(days=14)).isoformat())))[1]["events"]
+        rel = next((e for e in evs if "релиза" in e["subject"] or "лидеров" in e["subject"]), None)
+        self.assertIsNotNone(rel)
+        detail = self.call("GET", "/api/event?id=" + urllib.request.quote(rel["id"]))[1]
+        self.assertTrue(detail["attachments"])
+        att = detail["attachments"][0]
+        req = urllib.request.Request(
+            "{}/api/attachment?event_id={}&attachment_id={}".format(
+                self.base, urllib.request.quote(rel["id"]), urllib.request.quote(att["id"])))
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("План релиза", resp.read().decode("utf-8"))
 
     def test_working_hours_from_outlook(self):
         me = self.call("GET", "/api/me")[1]["working_hours"]

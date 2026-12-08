@@ -59,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
         if LOCAL_ORIGIN_RE.match(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _send(self, status: int, body: bytes, ctype: str):
@@ -124,6 +124,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self._dispatch("PUT")
+
+    def do_PATCH(self):
+        self._dispatch("PATCH")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
 
     def _dispatch(self, method: str):
         path = urllib.parse.urlsplit(self.path).path
@@ -208,12 +214,73 @@ class Handler(BaseHTTPRequestHandler):
         start, end = self.period(self.query())
         self._json({"start": _iso(start), "end": _iso(end), "events": self.worker.events(start, end)})
 
+    @route("GET", "/api/events/search")
+    def search_events(self):
+        q = self.query()
+        try:
+            start = parse_iso(q["start"]) if q.get("start") else None
+            end = parse_iso(q["end"]) if q.get("end") else None
+        except ValueError:
+            raise ApiError(400, "start и end — время в ISO 8601", "invalid_period")
+        self._json({"events": self.worker.search_events(q.get("q") or "", start, end)})
+
     @route("GET", "/api/event")
     def event(self):
         event_id = self.query().get("id")
         if not event_id:
             raise ApiError(400, "Нужен параметр id", "missing_id")
         self._json(self.worker.event(event_id, self.query().get("remote") != "0"))
+
+    @route("PATCH", "/api/event")
+    def patch_event(self):
+        b = self.body()
+        event_id = str(b.get("id") or self.query().get("id") or "")
+        if not event_id:
+            raise ApiError(400, "Нужен параметр id", "missing_id")
+        self._json(self.worker.update_event(event_id, b))
+
+    @route("DELETE", "/api/event")
+    def delete_event(self):
+        q = self.query()
+        event_id = q.get("id") or ""
+        if not event_id:
+            raise ApiError(400, "Нужен параметр id", "missing_id")
+        self._json(self.worker.delete_event(event_id, scope=q.get("scope") or "occurrence",
+                                            message=q.get("message") or ""))
+
+    @route("POST", "/api/event/respond")
+    def respond_event(self):
+        b = self.body()
+        event_id = str(b.get("id") or "")
+        if not event_id:
+            raise ApiError(400, "Нужен id встречи", "missing_id")
+        try:
+            ps = parse_iso(b["proposed_start"]) if b.get("proposed_start") else None
+            pe = parse_iso(b["proposed_end"]) if b.get("proposed_end") else None
+        except (TypeError, ValueError):
+            raise ApiError(400, "proposed_start и proposed_end — время ISO", "invalid_request")
+        if "send" in b and not isinstance(b["send"], bool):
+            raise ApiError(400, "send — true или false", "invalid_request")
+        self._json(self.worker.respond_event(
+            event_id, str(b.get("answer") or ""), str(b.get("message") or ""), ps, pe,
+            send=b.get("send", True), scope=str(b.get("scope") or "occurrence")))
+
+    @route("GET", "/api/attachment")
+    def attachment(self):
+        q = self.query()
+        found = self.worker.attachment(q.get("event_id") or "", q.get("attachment_id") or "")
+        if not found:
+            raise ApiError(404, "Вложение не найдено", "not_found")
+        data, name, ctype = found
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(data)
 
     @route("GET", "/api/people")
     def people(self):
@@ -287,6 +354,12 @@ class Handler(BaseHTTPRequestHandler):
         self._json(self.worker.respond(int(iid), str(b.get("answer") or ""), str(b.get("message") or ""), ps, pe,
                                        send=b.get("send", True)))
 
+    @route("POST", "/api/invites/{iid}/remove")
+    def invite_remove(self, iid):
+        if not iid.isdigit():
+            raise ApiError(404, "Приглашение не найдено", "not_found")
+        self._json(self.worker.remove_cancelled_invite(int(iid)))
+
     @route("POST", "/api/meetings")
     def create_meeting(self):
         b = self.body()
@@ -297,10 +370,19 @@ class Handler(BaseHTTPRequestHandler):
         attendees, optional = b.get("attendees") or [], b.get("optional") or []
         if not isinstance(attendees, list) or not isinstance(optional, list):
             raise ApiError(400, "attendees и optional — списки адресов", "invalid_request")
-        event = self.worker.create_meeting(str(b.get("subject") or ""), start, end, attendees, optional,
-                                           str(b.get("room") or ""), str(b.get("location") or ""), str(b.get("body") or ""),
-                                           online=b.get("online") is True)
+        reminder = b.get("reminder", 15)
+        event = self.worker.create_meeting(
+            str(b.get("subject") or ""), start, end, attendees, optional,
+            str(b.get("room") or ""), str(b.get("location") or ""), str(b.get("body") or ""),
+            online=b.get("online") is True, all_day=b.get("all_day") is True,
+            free_busy=str(b.get("free_busy") or "Busy"), private=b.get("private") is True,
+            reminder=reminder, categories=b.get("categories") or (), recurrence=b.get("recurrence"))
         self._json(event, 201)
+
+    @route("POST", "/api/assistant/parse")
+    def assistant_parse(self):
+        b = self.body()
+        self._json(self.worker.parse_command_llm(str(b.get("text") or ""), b.get("known_people") or ()))
 
     @route("POST", "/api/poll")
     def poll(self):

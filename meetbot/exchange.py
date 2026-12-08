@@ -28,7 +28,8 @@ class CalendarError(RuntimeError):
 
 class ExchangeCalendar:
     EVENT_FIELDS = ("subject", "start", "end", "is_all_day", "location", "organizer", "my_response_type",
-                    "legacy_free_busy_status", "is_cancelled", "is_meeting", "type", "categories", "sensitivity")
+                    "legacy_free_busy_status", "is_cancelled", "is_meeting", "type", "categories", "sensitivity",
+                    "reminder_is_set", "reminder_minutes_before_start")
     INVITE_FIELDS = ("message_id", "subject", "sender", "datetime_received")
 
     def __init__(self, server: str, email: str, ca_bundle: str = ""):
@@ -69,18 +70,35 @@ class ExchangeCalendar:
         return out
 
     def event(self, event_id: str) -> dict:
-        """Встреча целиком: участники с ответами, переговорные, текст, связь с серией."""
+        """Встреча целиком: участники с ответами, переговорные, текст, вложения, связь с серией."""
         item = self._fresh(event_id)
         if item is None:
             raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
         out = _event_dict(item)
         out.update(body=_text_body(item), body_html=_html_body(item), inline=_inline_images(item),
+                   attachments=_attachments_meta(item),
                    required=_attendees(item.required_attendees),
                    optional=_attendees(item.optional_attendees), rooms=_attendees(item.resources), series_id=None)
         if out["type"] in ("Occurrence", "Exception"):
             master = item.recurring_master()
             out["series_id"] = master.id if master else None
         return out
+
+    def attachment(self, event_id: str, attachment_id: str) -> Optional[tuple]:
+        """Скачивание файла-вложения встречи: (bytes, filename, content_type) или None."""
+        from exchangelib.attachments import FileAttachment
+
+        item = self._fresh(event_id)
+        if item is None:
+            return None
+        for a in item.attachments or []:
+            if not isinstance(a, FileAttachment):
+                continue
+            aid = getattr(a.attachment_id, "id", None) or a.name
+            if aid == attachment_id:
+                return (bytes(a.content or b""), a.name or "attachment",
+                        (getattr(a, "content_type", "") or "application/octet-stream"))
+        return None
 
     def photo(self, email: str) -> Optional[tuple]:
         """Фото человека из Exchange (GetUserPhoto, Exchange 2013+): (байты, тип) или None, если фото нет."""
@@ -216,10 +234,10 @@ class ExchangeCalendar:
                         "rooms": sorted(rooms, key=lambda r: r["name"])})
         return out
 
-    # --- ответы и новые встречи ----------------------------------------------------
+    # --- ответы, создание, редактирование и удаление встреч ------------------------
     def respond(self, item_id: Optional[str], calendar_id: Optional[str], answer: str, message: str = "",
                 proposed_start: Optional[datetime] = None, proposed_end: Optional[datetime] = None,
-                send: bool = True) -> dict:
+                send: bool = True, scope: str = "occurrence") -> dict:
         """Ответ организатору: accept, tentative или decline, с текстом и, если нужно, другим временем.
 
         Отвечаем на письмо-приглашение, а если его уже удалили — на встречу в календаре. Другое время
@@ -231,6 +249,10 @@ class ExchangeCalendar:
         item = self._fresh(item_id) or self._fresh(calendar_id)
         if item is None or not hasattr(item, "accept"):
             raise CalendarError("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
+        if scope == "series" and getattr(item, "type", "") in ("Occurrence", "Exception") and hasattr(item, "recurring_master"):
+            master = item.recurring_master()
+            if master is not None:
+                item = master
         kwargs = {}
         if message:
             from exchangelib import Body
@@ -250,19 +272,114 @@ class ExchangeCalendar:
         return {"my_response": {"accept": "Accept", "tentative": "Tentative", "decline": "Decline"}[answer]}
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, required: Sequence[str],
-                       optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "") -> dict:
-        """Новая встреча в моём календаре с рассылкой приглашений участникам и переговорной."""
+                       optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "",
+                       all_day: bool = False, free_busy: str = "Busy", private: bool = False,
+                       reminder: Optional[int] = 15, categories: Sequence[str] = (),
+                       recurrence: Optional[dict] = None) -> dict:
+        """Новая встреча или личное событие в календаре (с рассылкой приглашений, если есть участники)."""
         from exchangelib import Body, CalendarItem
-        from exchangelib.items import SEND_TO_ALL_AND_SAVE_COPY
+        from exchangelib.items import SEND_TO_ALL_AND_SAVE_COPY, SEND_TO_NONE
 
-        item = CalendarItem(
+        kwargs = dict(
             account=self.account, folder=self.account.calendar, subject=subject,
-            start=_ews_utc(start), end=_ews_utc(end), location=location or None, body=Body(body) if body else None,
+            start=_ews_utc(start), end=_ews_utc(end), is_all_day=bool(all_day),
+            location=location or None, body=Body(body) if body else None,
             required_attendees=list(required) or None, optional_attendees=list(optional) or None,
-            resources=[room] if room else None)
-        item.save(send_meeting_invitations=SEND_TO_ALL_AND_SAVE_COPY)
+            resources=[room] if room else None,
+            legacy_free_busy_status=free_busy or "Busy",
+            sensitivity="Private" if private else "Normal",
+            categories=list(categories) or None,
+            reminder_is_set=reminder is not None,
+        )
+        if reminder is not None:
+            kwargs["reminder_minutes_before_start"] = int(reminder)
+        if recurrence:
+            kwargs["recurrence"] = _ews_recurrence(recurrence, start)
+        item = CalendarItem(**kwargs)
+        has_people = bool(list(required) or list(optional) or room)
+        item.save(send_meeting_invitations=SEND_TO_ALL_AND_SAVE_COPY if has_people else SEND_TO_NONE)
         saved = self._fresh(item.id) or item
         return _event_dict(saved)
+
+    def update_event(self, event_id: str, patch: dict, scope: str = "occurrence") -> dict:
+        """Редактирование встречи или личного события в Exchange."""
+        from exchangelib import Body
+        from exchangelib.items import SEND_TO_ALL_AND_SAVE_COPY, SEND_TO_NONE
+
+        item = self._fresh(event_id)
+        if item is None:
+            raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
+        if scope == "series" and getattr(item, "type", "") in ("Occurrence", "Exception"):
+            master = item.recurring_master()
+            if master is not None:
+                item = master
+        update_fields = []
+        if "subject" in patch:
+            item.subject = patch["subject"]
+            update_fields.append("subject")
+        if "start" in patch:
+            item.start = _ews_utc(patch["start"])
+            update_fields.append("start")
+        if "end" in patch:
+            item.end = _ews_utc(patch["end"])
+            update_fields.append("end")
+        if "all_day" in patch:
+            item.is_all_day = bool(patch["all_day"])
+            update_fields.append("is_all_day")
+        if "location" in patch:
+            item.location = patch["location"] or None
+            update_fields.append("location")
+        if "body" in patch:
+            item.body = Body(patch["body"]) if patch["body"] else None
+            update_fields.append("body")
+        if "required" in patch:
+            item.required_attendees = list(patch["required"]) or None
+            update_fields.append("required_attendees")
+        if "optional" in patch:
+            item.optional_attendees = list(patch["optional"]) or None
+            update_fields.append("optional_attendees")
+        if "room" in patch:
+            item.resources = [patch["room"]] if patch["room"] else None
+            update_fields.append("resources")
+        if "free_busy" in patch:
+            item.legacy_free_busy_status = patch["free_busy"]
+            update_fields.append("legacy_free_busy_status")
+        if "private" in patch:
+            item.sensitivity = "Private" if patch["private"] else "Normal"
+            update_fields.append("sensitivity")
+        if "reminder" in patch:
+            rem = patch["reminder"]
+            item.reminder_is_set = rem is not None
+            update_fields.append("reminder_is_set")
+            if rem is not None:
+                item.reminder_minutes_before_start = int(rem)
+                update_fields.append("reminder_minutes_before_start")
+        if "categories" in patch:
+            item.categories = list(patch["categories"]) or None
+            update_fields.append("categories")
+        has_people = bool(item.required_attendees or item.optional_attendees or item.resources or item.is_meeting)
+        item.save(update_fields=update_fields or None,
+                  send_meeting_invitations=SEND_TO_ALL_AND_SAVE_COPY if has_people else SEND_TO_NONE)
+        saved = self._fresh(item.id) or item
+        return _event_dict(saved)
+
+    def delete_event(self, event_id: str, scope: str = "occurrence", message: str = "") -> dict:
+        """Отмена встречи (если я организатор) или удаление события/отменённой встречи из календаря."""
+        from exchangelib import Body
+
+        item = self._fresh(event_id)
+        if item is None:
+            return {"deleted": True}
+        if scope == "series" and getattr(item, "type", "") in ("Occurrence", "Exception"):
+            master = item.recurring_master()
+            if master is not None:
+                item = master
+        is_org = (item.my_response_type or "") == "Organizer" or _address(item.organizer).lower() == self.email.lower()
+        if item.is_meeting and is_org and not item.is_cancelled and hasattr(item, "cancel"):
+            item.cancel(body=Body(message) if message else None)
+            return {"deleted": True, "cancelled": True}
+        item.move_to_trash()
+        return {"deleted": True, "cancelled": False}
 
     def _fresh(self, item_id: Optional[str]):
         """Элемент с актуальным changekey и всеми полями."""
@@ -276,6 +393,9 @@ class ExchangeCalendar:
 def _event_dict(e) -> dict:
     kind = e.type or "Single"
     end = e.end + timedelta(days=1) if e.is_all_day and not isinstance(e.end, datetime) else e.end
+    rem_on = getattr(e, "reminder_is_set", None)
+    rem_min = getattr(e, "reminder_minutes_before_start", None)
+    reminder = int(rem_min) if rem_on and rem_min is not None else None
     return {"id": e.id, "subject": e.subject or "", "start": _utc_iso(e.start), "end": _utc_iso(end),
             "all_day": bool(e.is_all_day), "location": e.location or "", "organizer": _address(e.organizer),
             "organizer_name": (e.organizer.name if e.organizer else "") or "",
@@ -283,24 +403,71 @@ def _event_dict(e) -> dict:
             "cancelled": bool(e.is_cancelled), "is_meeting": bool(e.is_meeting), "type": kind,
             "recurring": kind in ("Occurrence", "Exception", "RecurringMaster"),
             "categories": list(e.categories or []),
-            "private": (getattr(e, "sensitivity", "") or "") in ("Private", "Confidential")}
+            "private": (getattr(e, "sensitivity", "") or "") in ("Private", "Confidential"),
+            "reminder": reminder}
+
+
+def _ews_recurrence(spec: dict, start: datetime):
+    from exchangelib.recurrence import (DailyPattern, MonthlyPattern, NumberedPattern, Recurrence,
+                                        WeeklyPattern, EndDatePattern, NoEndPattern)
+
+    freq = spec.get("freq")
+    interval = max(1, int(spec.get("interval") or 1))
+    s_date = start.astimezone(local_tz()).date()
+    if freq == "daily":
+        pattern = DailyPattern(interval=interval)
+    elif freq == "weekly":
+        days = spec.get("weekdays") or [s_date.weekday()]
+        # exchangelib weekdays: 1=Mon .. 7=Sun
+        pattern = WeeklyPattern(interval=interval, weekdays=[int(d) + 1 for d in days])
+    elif freq == "monthly":
+        pattern = MonthlyPattern(interval=interval, day_of_month=s_date.day)
+    else:
+        return None
+    if spec.get("count"):
+        boundary = NumberedPattern(start=s_date, number=int(spec["count"]))
+    elif spec.get("until"):
+        from .slots import parse_iso
+        boundary = EndDatePattern(start=s_date, end=parse_iso(spec["until"]).astimezone(local_tz()).date())
+    else:
+        boundary = NoEndPattern(start=s_date)
+    return Recurrence(pattern=pattern, boundary=boundary)
+
+
+def _attachments_meta(item) -> List[dict]:
+    """Обычные файлы-вложения (не инлайн-картинки из HTML-тела)."""
+    from exchangelib.attachments import FileAttachment
+
+    body_str = str(item.body or "")
+    out = []
+    for a in item.attachments or []:
+        if not isinstance(a, FileAttachment):
+            continue
+        cid = (getattr(a, "content_id", "") or "").strip("<>")
+        if cid and ("cid:" + cid) in body_str:
+            continue
+        aid = getattr(a.attachment_id, "id", None) or a.name
+        out.append({"id": aid, "name": a.name or "attachment", "size": int(getattr(a, "size", 0) or 0),
+                    "content_type": getattr(a, "content_type", "") or "application/octet-stream"})
+    return out
 
 
 def _invite_dict(item) -> dict:
     from exchangelib.items import MeetingCancellation
 
     sender = item.sender
+    cal = getattr(item, "associated_calendar_item_id", None)
     out = {"item_id": item.id, "message_id": item.message_id or item.id,
            "kind": "cancel" if isinstance(item, MeetingCancellation) else "request",
            "subject": item.subject or "", "sender": _address(sender), "sender_name": (sender.name if sender else "") or "",
-           "received_at": _utc_iso(item.datetime_received), "body": _text_body(item)}
+           "received_at": _utc_iso(item.datetime_received), "body": _text_body(item),
+           "calendar_id": cal.id if cal else None}
     if out["kind"] == "request":
         org = item.organizer
-        cal = item.associated_calendar_item_id
         out.update(start=_utc_iso(item.start), end=_utc_iso(item.end), all_day=bool(item.is_all_day),
                    location=item.location or "", organizer=_address(org) or out["sender"],
                    organizer_name=(org.name if org else "") or out["sender_name"],
-                   calendar_id=cal.id if cal else None, my_response=item.my_response_type or "",
+                   my_response=item.my_response_type or "",
                    allow_new_time=item.allow_new_time_proposal is not False,
                    required=_attendees(getattr(item, "required_attendees", None)),
                    optional=_attendees(getattr(item, "optional_attendees", None)),

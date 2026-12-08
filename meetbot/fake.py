@@ -110,8 +110,10 @@ class FakeCalendar:
         self._extra = list(EXTRA_INVITES)
         self._arrived: List[dict] = []
         self._polls = 0
-        self._answers: Dict[str, str] = {}   # calendar_id приглашения -> мой ответ
+        self._answers: Dict[str, str] = {}   # calendar_id -> мой ответ
         self._created: List[dict] = []       # встречи, созданные через create_meeting
+        self._edited: Dict[str, dict] = {}   # event_id -> изменённые поля
+        self._deleted: set = set()           # удалённые / отменённые id (или префиксы серии)
         self._shared: Dict[str, dict] = {}   # встречи из открытых мне календарей коллег, по id
         self.sent: List[dict] = []           # «отправленные письма» — для тестов
 
@@ -146,6 +148,8 @@ class FakeCalendar:
         with self._lock:
             answers = dict(self._answers)
             created = list(self._created)
+            edited = dict(self._edited)
+            deleted = set(self._deleted)
         for inv in self._invite_list():
             answer = answers.get(inv["calendar_id"], "NoResponseReceived")
             if inv["kind"] == "request" and answer != "Decline":
@@ -154,10 +158,29 @@ class FakeCalendar:
                             "organizer": inv["organizer"], "organizer_name": inv["organizer_name"],
                             "my_response": answer, "free_busy": "Busy" if answer == "Accept" else "Tentative",
                             "cancelled": False, "is_meeting": True, "type": "Single", "recurring": False,
-                            "categories": inv.get("categories") or [], "private": False,
+                            "categories": inv.get("categories") or [], "private": False, "reminder": 15,
                             "_people": [p["email"] for p in inv["required"] + inv["optional"]]})
         out.extend(dict(e) for e in created)
-        return [e for e in out if _hit(e, start, end)]
+        res = []
+        for e in out:
+            eid = e["id"]
+            series_key = "series:" + eid.split("-")[2] if eid.startswith("fake-evt-") and e.get("recurring") else ""
+            if eid in deleted or (series_key and series_key in deleted):
+                continue
+            if eid in answers:
+                ans = answers[eid]
+                if ans == "Decline":
+                    continue
+                e["my_response"] = ans
+                if e.get("free_busy") != "Free":
+                    e["free_busy"] = "Busy" if ans == "Accept" else "Tentative"
+            if series_key and series_key in edited:
+                e.update({k: v for k, v in edited[series_key].items() if k not in ("start", "end")})
+            if eid in edited:
+                e.update(edited[eid])
+            if _hit(e, start, end):
+                res.append(e)
+        return res
 
     def _event(self, eid, day, at, minutes, subject, location, org, people, fb, cats, recurring=False) -> dict:
         s = datetime.combine(day, time(*map(int, at.split(":"))), local_tz())
@@ -167,7 +190,7 @@ class FakeCalendar:
                 "location": location, "organizer": org, "organizer_name": NAMES.get(org, "Мероприятия банка"),
                 "my_response": "Organizer" if mine else "Accept", "free_busy": fb, "cancelled": False,
                 "is_meeting": bool(people), "type": "Occurrence" if recurring else "Single", "recurring": recurring,
-                "categories": cats, "private": False,
+                "categories": cats, "private": False, "reminder": 15,
                 "_people": [PEOPLE[i][0] for i in people]}
 
     def events(self, start: datetime, end: datetime) -> List[dict]:
@@ -191,7 +214,7 @@ class FakeCalendar:
             owner = shared["owner"]
             out = {k: v for k, v in shared.items() if not k.startswith("_")}
             people = [owner] + [p for p in shared.get("_people", ()) if p != owner]
-            out.update(body="Повестка: статус задач, риски, договорённости.", body_html="", inline={},
+            out.update(body="Повестка: статус задач, риски, договорённости.", body_html="", inline={}, attachments=[],
                        required=[{"email": p, "name": NAMES.get(p, p), "response": "Accept"} for p in people],
                        optional=[], rooms=[], series_id=None)
             return out
@@ -201,8 +224,10 @@ class FakeCalendar:
                 out = {k: v for k, v in e.items() if not k.startswith("_")}
                 required = [{"email": p, "name": LOGINS.get(p) or NAMES.get(p, p), "response": "Accept"}
                             for p in e.get("_people", ())]
-                optional: List[dict] = []
-                body, body_html, inline = "Повестка: статус задач, риски, договорённости.", "", {}
+                optional = [{"email": p, "name": LOGINS.get(p) or NAMES.get(p, p), "response": "NoResponseReceived"}
+                            for p in e.get("_optional", ())]
+                body = e.get("_body", "Повестка: статус задач, риски, договорённости.")
+                body_html, inline, attachments = "", {}, []
                 if links.mentioned(e["location"]):  # в месте только «Jazz» — ссылка в тексте, как пишут в Outlook
                     body += "\n\nПодключиться к SberJazz: https://jazz.sberbank.ru/sber-{}".format(_seed(e["subject"]) % 100000)
                 if "лидеров" in e["subject"] or "Планирование" in e["subject"]:
@@ -211,11 +236,14 @@ class FakeCalendar:
                     answers = ["Accept"] * 6 + ["Tentative", "Decline", "NoResponseReceived", "NoResponseReceived"]
                     people = [{"email": a, "name": n, "response": rnd.choice(answers)} for a, n in crowd]
                     required += people[: len(people) * 2 // 3]
-                    optional = people[len(people) * 2 // 3:]
+                    optional += people[len(people) * 2 // 3:]
                 if "релиза" in e["subject"] or "лидеров" in e["subject"]:
                     body_html, inline = RELEASE_HTML if "релиза" in e["subject"] else LEADERS_HTML, {"banner@meetbot": _banner_png()}
                     body = ""
-                out.update(body=body, body_html=body_html, inline=inline, required=required, optional=optional, rooms=[],
+                    attachments = [{"id": "att-plan", "name": "План_релиза_4.2.txt", "size": 248, "content_type": "text/plain; charset=utf-8"}]
+                rooms = [{"email": e["_room"], "name": next((r["name"] for l in ROOM_LISTS for r in l["rooms"] if r["email"] == e["_room"]), e["_room"]), "response": "Accept"}] if e.get("_room") else []
+                out.update(body=body, body_html=body_html, inline=inline, attachments=attachments,
+                           required=required, optional=optional, rooms=rooms,
                            series_id="fake-series-" + event_id.split("-")[2] if e["recurring"] else None)
                 return out
         for inv in self._invite_list():
@@ -225,12 +253,23 @@ class FakeCalendar:
                 with self._lock:
                     my = self._answers.get(event_id, "NoResponseReceived")
                 out.update(id=event_id, my_response=my, free_busy="Busy" if my == "Accept" else "Tentative",
-                           cancelled=False, is_meeting=True, type="Single", private=False, body=inv["body"],
+                           cancelled=False, is_meeting=True, type="Single", private=False, reminder=15,
+                           body=inv["body"],
                            body_html=DEMO_HTML if "Демо" in inv["subject"] else "",
                            inline={"banner@meetbot": _banner_png()} if "Демо" in inv["subject"] else {},
+                           attachments=[{"id": "att-demo", "name": "Повестка_демо.txt", "size": 192, "content_type": "text/plain; charset=utf-8"}] if "Демо" in inv["subject"] else [],
                            required=inv["required"], optional=inv["optional"], rooms=[], series_id=None)
                 return out
         raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
+
+    def attachment(self, event_id: str, attachment_id: str) -> Optional[tuple]:
+        if attachment_id == "att-plan":
+            data = "План релиза 4.2\n1. Чек-лист ПСИ\n2. Миграции БД\n3. План отката\n".encode("utf-8")
+            return (data, "План_релиза_4.2.txt", "text/plain; charset=utf-8")
+        if attachment_id == "att-demo":
+            data = "Повестка демо\n- Обзор UI\n- Авто-ответы по категориям\n- Вопросы\n".encode("utf-8")
+            return (data, "Повестка_демо.txt", "text/plain; charset=utf-8")
+        return None
 
     # --- приглашения -----------------------------------------------------------
     def _invite(self, idx: int, spec, received: datetime) -> dict:
@@ -263,32 +302,108 @@ class FakeCalendar:
                 self._arrived.append(self._invite(idx, self._extra.pop(0), self.now()))
         return [i for i in self._invite_list() if i["received_at"] >= to_iso(since)][:limit]
 
-    # --- ответы и новые встречи ----------------------------------------------------
+    # --- ответы, создание, редактирование и удаление встреч ------------------------
     def respond(self, item_id, calendar_id, answer, message="", proposed_start=None, proposed_end=None,
-                send=True) -> dict:
+                send=True, scope="occurrence") -> dict:
         inv = next((i for i in self._invite_list() if i["item_id"] == item_id or i["calendar_id"] == calendar_id), None)
-        if inv is None or inv["kind"] != "request":
-            raise CalendarError("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
         my = {"accept": "Accept", "tentative": "Tentative", "decline": "Decline"}[answer]
+        if inv is not None and inv["kind"] == "request":
+            target_id = inv["calendar_id"]
+            org = inv["organizer"]
+        elif calendar_id:
+            ev = self.event(calendar_id)
+            target_id = ev["id"]
+            org = ev.get("organizer") or ""
+        else:
+            raise CalendarError("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
         with self._lock:
-            self._answers[inv["calendar_id"]] = my
+            self._answers[target_id] = my
             if send:
-                self.sent.append({"to": inv["organizer"], "answer": answer, "message": message,
+                self.sent.append({"to": org, "answer": answer, "message": message,
                                   "proposed_start": to_iso(proposed_start) if proposed_start else None,
                                   "proposed_end": to_iso(proposed_end) if proposed_end else None})
         return {"my_response": my}
 
-    def create_meeting(self, subject, start, end, required, optional=(), room="", location="", body="") -> dict:
+    def create_meeting(self, subject, start, end, required, optional=(), room="", location="", body="",
+                       all_day=False, free_busy="Busy", private=False, reminder=15, categories=(),
+                       recurrence=None) -> dict:
+        occ_starts = [start]
+        if recurrence and recurrence.get("freq") in ("daily", "weekly", "monthly"):
+            freq = recurrence["freq"]
+            interval = max(1, int(recurrence.get("interval") or 1))
+            count = max(1, min(int(recurrence.get("count") or 6), 30))
+            step = timedelta(days=interval if freq == "daily" else 7 * interval if freq == "weekly" else 30 * interval)
+            occ_starts = [start + step * i for i in range(count)]
+        dur = end - start
+        is_meeting = bool(list(required) or list(optional) or room)
         with self._lock:
-            eid = "fake-new-{}".format(len(self._created) + 1)
-            event = {"id": eid, "subject": subject, "start": to_iso(start), "end": to_iso(end), "all_day": False,
-                     "location": location, "organizer": ME, "organizer_name": NAMES[ME], "my_response": "Organizer",
-                     "free_busy": "Busy", "cancelled": False, "is_meeting": True, "type": "Single", "recurring": False,
-                     "categories": [], "private": False,
-                     "_people": [a.lower() for a in list(required) + list(optional)] + ([room.lower()] if room else [])}
-            self._created.append(event)
-            self.sent.append({"to": list(required) + list(optional) + ([room] if room else []), "subject": subject})
-        return {k: v for k, v in event.items() if not k.startswith("_")}
+            base_idx = len(self._created) + 1
+            first_ev = None
+            for idx, st in enumerate(occ_starts):
+                eid = "fake-new-{}{}".format(base_idx, "-{}".format(idx) if len(occ_starts) > 1 else "")
+                event = {"id": eid, "subject": subject, "start": to_iso(st), "end": to_iso(st + dur),
+                         "all_day": bool(all_day), "location": location, "organizer": ME, "organizer_name": NAMES[ME],
+                         "my_response": "Organizer", "free_busy": free_busy or "Busy", "cancelled": False,
+                         "is_meeting": is_meeting, "type": "Occurrence" if recurrence else "Single",
+                         "recurring": bool(recurrence), "categories": list(categories or []), "private": bool(private),
+                         "reminder": reminder,
+                         "_people": [a.lower() for a in required],
+                         "_optional": [a.lower() for a in optional],
+                         "_room": room.lower() if room else "",
+                         "_body": body or ""}
+                self._created.append(event)
+                if first_ev is None:
+                    first_ev = event
+            if is_meeting:
+                self.sent.append({"to": list(required) + list(optional) + ([room] if room else []), "subject": subject})
+        return {k: v for k, v in first_ev.items() if not k.startswith("_")}
+
+    def update_event(self, event_id: str, patch: dict, scope: str = "occurrence") -> dict:
+        ev = self.event(event_id)
+        upd = {}
+        for k in ("subject", "all_day", "location", "free_busy", "private", "reminder", "categories"):
+            if k in patch:
+                upd[k] = patch[k]
+        if "start" in patch:
+            upd["start"] = to_iso(patch["start"])
+        if "end" in patch:
+            upd["end"] = to_iso(patch["end"])
+        if "body" in patch:
+            upd["_body"] = patch["body"]
+        if "required" in patch:
+            upd["_people"] = [a.lower() for a in patch["required"]]
+            upd["is_meeting"] = bool(patch["required"] or patch.get("optional") or patch.get("room"))
+        if "optional" in patch:
+            upd["_optional"] = [a.lower() for a in patch["optional"]]
+        if "room" in patch:
+            upd["_room"] = (patch["room"] or "").lower()
+        with self._lock:
+            key = ("series:" + event_id.split("-")[2]) if (scope == "series" and event_id.startswith("fake-evt-") and ev.get("recurring")) else event_id
+            cur = dict(self._edited.get(key, {}))
+            cur.update(upd)
+            self._edited[key] = cur
+        return self.event(event_id)
+
+    def delete_event(self, event_id: str, scope: str = "occurrence", message: str = "") -> dict:
+        cancelled = False
+        try:
+            ev = self.event(event_id)
+            cancelled = bool(ev.get("is_meeting") and ev.get("my_response") == "Organizer")
+        except CalendarError:
+            return {"deleted": True, "cancelled": False}
+        with self._lock:
+            if scope == "series" and event_id.startswith("fake-evt-") and ev.get("recurring"):
+                self._deleted.add("series:" + event_id.split("-")[2])
+            elif scope == "series" and event_id.startswith("fake-new-") and ev.get("recurring"):
+                prefix = "-".join(event_id.split("-")[:3]) + "-"
+                for x in self._created:
+                    if x["id"].startswith(prefix):
+                        self._deleted.add(x["id"])
+            else:
+                self._deleted.add(event_id)
+            if cancelled:
+                self.sent.append({"cancel": event_id, "message": message})
+        return {"deleted": True, "cancelled": cancelled}
 
     def search_people(self, query: str, limit: int = 10) -> List[dict]:
         words = [w for w in query.lower().replace("ё", "е").split() if w]
@@ -314,7 +429,9 @@ class FakeCalendar:
                 out[email] = {"blocks": [_block(e) for e in mine if e["free_busy"] != "Free"],
                               "working_hours": _work_hours(email_l)}
             elif email_l in NAMES or email_l in CROWD_EMAILS or email_l.startswith("room-"):
-                blocks = [_block(e) for e in mine if email_l in e.get("_people", ())
+                blocks = [_block(e) for e in mine
+                          if email_l in e.get("_people", ()) or email_l in e.get("_optional", ())
+                          or email_l == e.get("_room")
                           or (e["categories"] == ["Общебанковское"] and not email_l.startswith("room-"))]
                 blocks += self._random_busy(email_l, start, end)
                 out[email] = {"blocks": sorted(blocks, key=lambda b: b["start"]), "working_hours": _work_hours(email_l)}

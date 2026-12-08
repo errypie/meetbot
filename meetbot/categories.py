@@ -5,8 +5,8 @@
 категорию выбирает модель. Цвет категории красит встречи в календаре.
 
 Действие с приглашением зависит от того, свободно ли время:
-- when_free: "" — ничего, accept — принять, tentative — под вопросом;
-- when_busy: "" — ничего, tentative — под вопросом, decline — отклонить,
+- when_free: "" — ничего, accept — принять, accept_silent — принять без ответа, tentative — под вопросом;
+- when_busy: "" — ничего, accept_silent — принять без ответа, tentative — под вопросом, decline — отклонить,
   propose — отклонить и предложить ближайшее общее свободное окно.
 mode: suggest — ассистент предлагает, отправляет человек; auto — ответ уходит сам.
 message — комментарий организатору, когда время занято.
@@ -17,13 +17,13 @@ import json
 import re
 from typing import List, Optional, Tuple
 
-WHEN_FREE = ("", "accept", "tentative")
-WHEN_BUSY = ("", "tentative", "decline", "propose")
+WHEN_FREE = ("", "accept", "accept_silent", "tentative")
+WHEN_BUSY = ("", "accept_silent", "tentative", "decline", "propose")
 MODES = ("suggest", "auto")
 MAX_CATEGORIES = 30
 COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-ACTION_TEXT = {"accept": "принять", "tentative": "под вопросом", "decline": "отклонить",
-               "propose": "отклонить и предложить другое время"}
+ACTION_TEXT = {"accept": "принять", "accept_silent": "принять без ответа", "tentative": "под вопросом",
+               "decline": "отклонить", "propose": "отклонить и предложить другое время"}
 
 DEFAULT_CATEGORIES = [
     {"name": "Общебанковское", "color": "#8e8e93", "outlook": ["Общебанковское"],
@@ -154,13 +154,18 @@ def decide(cat: Optional[dict], busy: bool, slot: Optional[dict], allow_new_time
     if not action:
         return None
     proposed = None
-    if action == "propose":
+    send = True
+    label = action
+    if action == "accept_silent":
+        action = "accept"
+        send = False
+    elif action == "propose":
         if slot and allow_new_time:
             proposed = {"start": slot["start"], "end": slot["end"]}
         action = "decline"
-    reason = "{}: время {} — {}".format(cat["name"], "занято" if busy else "свободно",
-                                        ACTION_TEXT["propose" if proposed else action])
-    return {"answer": action, "proposed": proposed, "message": cat["message"] if busy else "",
+        label = "propose" if proposed else "decline"
+    reason = "{}: время {} — {}".format(cat["name"], "занято" if busy else "свободно", ACTION_TEXT[label])
+    return {"answer": action, "send": send, "proposed": proposed, "message": cat["message"] if (busy and send) else "",
             "auto": cat["mode"] == "auto", "reason": reason}
 
 

@@ -1,7 +1,8 @@
+import { useEffect, useRef, useState } from 'react'
 import { isBank, isPending, type CalEvent } from '../api'
 import { JoinLink } from './JoinLink'
 import { DAY, MIN, WD_SHORT, hhmm, range, sameDay, startOfDay, weekday } from '../time'
-import { Spark } from './icons'
+import { LockIco, Spark } from './icons'
 import { Loading } from './Loader'
 
 export interface Overlay { email: string; name: string; color: string; mode?: string; events: CalEvent[] }
@@ -23,16 +24,20 @@ interface Props {
   now: Date
   suggest: [number, number] | null
   onEvent: (e: CalEvent) => void
+  onCreateSlot: (start: Date, end: Date) => void
+  onMoveEvent: (e: CalEvent, start: Date, end: Date) => void
   /** Встреча, открытая в панели справа */
   selected?: string | null
   /** Неделя ещё грузится: поверх сетки — прыгающие точки */
   loading?: boolean
+  hourPx?: number
   onSuggest: (start: number, end: number) => void
 }
 
-const HOUR = 64
+const SNAP_MIN = 15
 
 interface Placed<T> { item: T; s: number; e: number; lane: number; lanes: number }
+interface DragState { e: CalEvent; mode: 'move' | 'resize'; startY: number; origS: number; origE: number; curS: number; curE: number; moved: boolean }
 
 /** Раскладка пересекающихся встреч по дорожкам внутри группы. */
 function layout<T>(items: T[], span: (x: T) => [number, number]): Placed<T>[] {
@@ -53,15 +58,62 @@ function layout<T>(items: T[], span: (x: T) => [number, number]): Placed<T>[] {
   return out
 }
 
-export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onSuggest, selected, loading }: Props) {
+export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onCreateSlot, onMoveEvent, onSuggest, selected, loading, hourPx: HOUR = 64 }: Props) {
   const [h0, h1] = hours
   const cols = `56px repeat(${days.length}, minmax(0, 1fr))`
+  const gridRef = useRef<HTMLDivElement>(null)
+  const [drag, setDrag] = useState<DragState | null>(null)
+  const suppressClick = useRef(false)
+
+  // автопрокрутка к текущему времени при первом рендере
+  useEffect(() => {
+    if (!gridRef.current) return
+    const targetH = Math.max(h0, Math.min(h1 - 2, now.getHours() - 1))
+    gridRef.current.scrollTop = Math.max(0, (targetH - h0) * HOUR)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // обработка перетаскивания / изменения длительности встречи
+  useEffect(() => {
+    if (!drag) return
+    const onMove = (ev: MouseEvent) => {
+      const dy = ev.clientY - drag.startY
+      if (!drag.moved && Math.abs(dy) < 6) return
+      const dMin = Math.round((dy / HOUR * 60) / SNAP_MIN) * SNAP_MIN
+      const dMs = dMin * MIN
+      setDrag(prev => {
+        if (!prev) return null
+        if (prev.mode === 'move') return { ...prev, curS: prev.origS + dMs, curE: prev.origE + dMs, moved: true }
+        return { ...prev, curE: Math.max(prev.origS + 15 * MIN, prev.origE + dMs), moved: true }
+      })
+    }
+    const onUp = () => {
+      if (drag.moved && (drag.curS !== drag.origS || drag.curE !== drag.origE)) {
+        suppressClick.current = true
+        setTimeout(() => { suppressClick.current = false }, 50)
+        onMoveEvent(drag.e, new Date(drag.curS), new Date(drag.curE))
+      }
+      setDrag(null)
+    }
+    addEventListener('mousemove', onMove)
+    addEventListener('mouseup', onUp)
+    return () => { removeEventListener('mousemove', onMove); removeEventListener('mouseup', onUp) }
+  }, [drag, onMoveEvent])
+
   const y = (t: number, ds: number) => ((t - ds) / MIN / 60 - h0) * HOUR
   const allDay = (d: Date) => {
     const ds = startOfDay(d).getTime()
     return events.filter(e => e.all_day && Date.parse(e.start) < ds + DAY && Date.parse(e.end) > ds)
   }
   const hasAllDay = days.some(d => allDay(d).length)
+
+  const handleColDoubleClick = (ev: React.MouseEvent<HTMLDivElement>, ds: number) => {
+    if (ev.target !== ev.currentTarget) return
+    const rect = ev.currentTarget.getBoundingClientRect()
+    const mins = Math.floor(((ev.clientY - rect.top) / HOUR) * 60 / 30) * 30
+    const st = new Date(ds + (h0 * 60 + mins) * MIN)
+    const en = new Date(st.getTime() + 60 * MIN)
+    onCreateSlot(st, en)
+  }
 
   return (
     <main className="cal-main">
@@ -86,7 +138,7 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
           ))}
         </div>
       )}
-      <div className="grid" style={{ gridTemplateColumns: cols }}>
+      <div className="grid" ref={gridRef} style={{ gridTemplateColumns: cols }}>
         <div className="axis">
           {Array.from({ length: h1 - h0 }, (_, i) => (
             <div key={i}><span>{String(h0 + i).padStart(2, '0')}:00</span></div>
@@ -98,8 +150,6 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
           const clip = (s: number, e: number): [number, number] => [Math.max(s, lo), Math.min(e, hi)]
           const inDay = (e: CalEvent) => !e.all_day && Date.parse(e.start) < hi && Date.parse(e.end) > lo
           const cells: Cell[] = events.filter(inDay).map(e => ({ e, o: null, with: [] }))
-          // встречи коллег — в общих дорожках со своими, как наложение календарей в Outlook;
-          // общая со мной встреча не дублируется, а помечается точкой цвета коллеги
           for (const o of overlays) {
             for (const e of o.events.filter(inDay)) {
               const twin = cells.find(c => (!c.o || c.o.email !== o.email) && same(c.e, e))
@@ -107,9 +157,14 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
               else cells.push({ e, o, with: [] })
             }
           }
-          const placed = layout(cells, c => clip(Date.parse(c.e.start), Date.parse(c.e.end)))
+          const placed = layout(cells, c => {
+            const isDragging = !c.o && drag && drag.e.id && drag.e.id === c.e.id
+            return clip(isDragging ? drag.curS : Date.parse(c.e.start), isDragging ? drag.curE : Date.parse(c.e.end))
+          })
           return (
-            <div key={ds} className={`col${sameDay(d, now) ? ' cur' : ''}`} style={{ height: (h1 - h0) * HOUR }}>
+            <div key={ds} className={`col${sameDay(d, now) ? ' cur' : ''}`} style={{ height: (h1 - h0) * HOUR }}
+              title="Двойной клик — создать встречу в это время"
+              onDoubleClick={ev => handleColDoubleClick(ev, ds)}>
               {suggest && suggest[0] >= ds && suggest[0] < de && (
                 <button className="ev suggest" style={{ top: y(suggest[0], ds), height: y(suggest[1], ds) - y(suggest[0], ds) - 2, left: 4, right: 14 }}
                   onClick={() => onSuggest(suggest[0], suggest[1])} title="Запланировать в это окно">
@@ -117,11 +172,13 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
                 </button>
               )}
               {placed.map(({ item: { e, o, with: also }, s, e: en, lane, lanes }) => {
+                const isDragging = !o && drag && drag.e.id && drag.e.id === e.id
                 const top = y(s, ds), h = Math.max(18, y(en, ds) - top - 2)
                 const mini = h < 30
                 const w = 100 / lanes
                 const box = { top, height: h, left: `calc(${lane * w}% + 4px)`, width: `calc(${w}% - ${lanes > 1 ? 6 : 8}px)` }
-                const start = new Date(Date.parse(e.start)), end = new Date(Date.parse(e.end))
+                const start = new Date(isDragging ? drag.curS : Date.parse(e.start))
+                const end = new Date(isDragging ? drag.curE : Date.parse(e.end))
                 if (o) {
                   const open = o.mode === 'full' && !!e.id
                   const tip = `${o.name}: ${e.subject || 'занят'}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${open ? '' : '\nВидна только занятость'}`
@@ -136,21 +193,33 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
                         style={style} title={tip} onClick={() => onEvent({ ...e, owner: o.email })}>{body}</button>
                     : <div key={`${o.email}${e.start}${lane}`} className={`ev colleague busy-only${mini ? ' mini' : ''}`} style={style} title={tip}>{body}</div>
                 }
+                const canDrag = !!e.id && !e.cancelled && (!e.is_meeting || e.my_response === 'Organizer')
                 const cls = ['ev',
                   isBank(e) ? 'bank' : isPending(e) ? 'pending' : e.free_busy === 'Free' ? 'free-ev' : e.free_busy === 'Tentative' ? 'tent' : '',
-                  mini ? 'mini' : '', e.cancelled ? 'cancelled' : '', selected && e.id === selected ? 'sel' : ''].join(' ')
-                // цвет категории: полоса слева и лёгкая заливка, как категории в Outlook
+                  mini ? 'mini' : '', e.cancelled ? 'cancelled' : '', selected && e.id === selected ? 'sel' : '',
+                  isDragging ? 'dragging' : ''].join(' ')
                 const paint = e.color && !isBank(e) && !isPending(e)
                   ? { borderLeftColor: e.color, background: e.free_busy === 'Tentative' ? undefined : `${e.color}24` } : {}
                 return (
-                  <button key={(e.id ?? '') + e.start} className={cls} onClick={() => onEvent(e)}
-                    title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${e.online ? `\n${e.online.url}` : ''}${also.length ? `\nТакже у: ${also.map(x => x.name).join(', ')}` : ''}`}
+                  <button key={(e.id ?? '') + e.start} className={cls}
+                    onMouseDown={canDrag ? ev => {
+                      if (ev.button !== 0 || (ev.target as HTMLElement).closest('a, .resize-h')) return
+                      setDrag({ e, mode: 'move', startY: ev.clientY, origS: Date.parse(e.start), origE: Date.parse(e.end), curS: Date.parse(e.start), curE: Date.parse(e.end), moved: false })
+                    } : undefined}
+                    onClick={() => { if (!suppressClick.current) onEvent(e) }}
+                    title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${e.online ? `\n${e.online.url}` : ''}${also.length ? `\nТакже у: ${also.map(x => x.name).join(', ')}` : ''}${canDrag ? '\nПотяните, чтобы перенести время' : ''}`}
                     style={{ ...paint, ...box }}>
                     {also.length > 0 && <span className="also">{also.map(x => <i key={x.email} style={{ background: x.color }} />)}</span>}
-                    <b>{e.subject || '(без темы)'}</b>
+                    <b>{e.private && <LockIco size={11} />}{e.subject || '(без темы)'}</b>
                     {h > 44 && <small>{range(start, end)}{place(e) ? ` · ${place(e)}` : ''}</small>}
                     {e.online && <JoinLink link={e.online} inButton icon={h <= 30} />}
                     {h > 70 && (isBank(e) || e.category) && <><br /><span className="tag">{isBank(e) ? 'Общебанковское' : e.category}</span></>}
+                    {canDrag && !mini && (
+                      <span className="resize-h" onMouseDown={ev => {
+                        ev.stopPropagation()
+                        setDrag({ e, mode: 'resize', startY: ev.clientY, origS: Date.parse(e.start), origE: Date.parse(e.end), curS: Date.parse(e.start), curE: Date.parse(e.end), moved: false })
+                      }} />
+                    )}
                   </button>
                 )
               })}

@@ -30,6 +30,8 @@ MAX_PEOPLE = 30
 MAX_RANGE_DAYS = 62
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 ANSWERS = ("accept", "tentative", "decline")
+FREE_BUSY_VALUES = ("Free", "Tentative", "Busy", "OOF", "WorkingElsewhere")
+SCOPES = ("occurrence", "series")
 ALL_DAYS = (0, 1, 2, 3, 4, 5, 6)
 
 HINTS = {
@@ -263,7 +265,8 @@ class Worker:
             p = decision["proposed"]
         try:
             out = self.respond(iid, decision["answer"], decision["message"],
-                               parse_iso(p["start"]) if p else None, parse_iso(p["end"]) if p else None, by="auto")
+                               parse_iso(p["start"]) if p else None, parse_iso(p["end"]) if p else None, by="auto",
+                               send=decision.get("send", True))
         except (CalendarError, ValueError) as e:
             return self.db.update_invite(iid, inv["status"], {"auto_error": str(e)[:500]})
         return out
@@ -489,32 +492,227 @@ class Worker:
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, attendees: Sequence[str],
                        optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "",
-                       online: bool = False) -> dict:
-        """Новая встреча с рассылкой приглашений. online — видеовстреча Jazz: моя ссылка из настроек в месте и тексте."""
+                       online: bool = False, all_day: bool = False, free_busy: str = "Busy",
+                       private: bool = False, reminder: Optional[int] = 15, categories: Sequence[str] = (),
+                       recurrence: Optional[dict] = None) -> dict:
+        """Новая встреча или личное событие (0 участников допускается). online — ссылка Jazz из настроек."""
         subject = (subject or "").strip()
         if not subject or len(subject) > 255:
             raise ValueError("Тема встречи — от 1 до 255 символов")
-        if end <= start or end - start > timedelta(days=1):
-            raise ValueError("Конец встречи позже начала, не больше суток")
-        if end < datetime.now(timezone.utc):
+        max_span = timedelta(days=31) if all_day else timedelta(days=1)
+        if end <= start or end - start > max_span:
+            raise ValueError("Конец события должен быть позже начала (не больше {} дн.)".format(max_span.days))
+        if not all_day and end < datetime.now(timezone.utc) - timedelta(minutes=5):
             raise ValueError("Встреча уже прошла")
-        required = _emails(attendees)
+        required = _emails(attendees) if attendees else []
         optional = _emails(optional) if optional else []
         room = _emails([room])[0] if room else ""
         if len(body or "") > 20000:
             raise ValueError("Текст приглашения не длиннее 20000 символов")
+        if free_busy not in FREE_BUSY_VALUES:
+            raise ValueError("free_busy: " + ", ".join(FREE_BUSY_VALUES))
+        if reminder is not None and (not isinstance(reminder, int) or isinstance(reminder, bool) or not 0 <= reminder <= 40320):
+            raise ValueError("Напоминание — целое число минут от 0 до 40320 или null")
+        rec = _clean_recurrence(recurrence) if recurrence else None
+        cats = [str(c).strip()[:60] for c in (categories or []) if str(c).strip()][:20]
         me = self._call(lambda src: src.me()).lower()
         required = [a for a in required if a.lower() != me]
-        if not required:
-            raise ValueError("Нужен хотя бы один участник, кроме вас")
+        optional = [a for a in optional if a.lower() != me and a.lower() not in {x.lower() for x in required}]
         location = (location or "").strip()
         if online:
             link = self.db.settings()["jazz_link"]
             location = " · ".join(x for x in (location, link or "Jazz") if x)
             if link:
                 body = "{}\n\nПодключиться к видеовстрече Jazz: {}".format(body or "", link).strip()
-        return _with_link(self._call(lambda src: src.create_meeting(subject, start, end, required, optional, room,
-                                                                    location[:255], body or "")), body or "")
+        ev = self._call(lambda src: src.create_meeting(
+            subject, start, end, required, optional, room, location[:255], body or "",
+            all_day=all_day, free_busy=free_busy, private=private, reminder=reminder,
+            categories=cats, recurrence=rec))
+        cats_mod.paint(self.categories(), [ev])
+        return _with_link(ev, body or "")
+
+    def update_event(self, event_id: str, data: dict) -> dict:
+        """Редактирование существующей встречи или личного события."""
+        if not event_id:
+            raise ValueError("Нужен id события")
+        scope = str(data.get("scope") or "occurrence")
+        if scope not in SCOPES:
+            raise ValueError("scope: occurrence или series")
+        patch = {}
+        if "subject" in data:
+            subj = str(data["subject"] or "").strip()
+            if not subj or len(subj) > 255:
+                raise ValueError("Тема встречи — от 1 до 255 символов")
+            patch["subject"] = subj
+        if "start" in data or "end" in data:
+            if "start" not in data or "end" not in data:
+                raise ValueError("Для изменения времени передайте и start, и end")
+            st, en = parse_iso(data["start"]), parse_iso(data["end"])
+            max_span = timedelta(days=31) if data.get("all_day") else timedelta(days=1)
+            if en <= st or en - st > max_span:
+                raise ValueError("Конец события должен быть позже начала")
+            patch["start"], patch["end"] = st, en
+        if "all_day" in data:
+            patch["all_day"] = bool(data["all_day"])
+        if "location" in data:
+            patch["location"] = str(data["location"] or "").strip()[:255]
+        if "body" in data:
+            body = str(data["body"] or "")
+            if len(body) > 20000:
+                raise ValueError("Текст не длиннее 20000 символов")
+            patch["body"] = body
+        if data.get("online") is True:
+            link = self.db.settings()["jazz_link"]
+            loc = patch.get("location", "")
+            if link and link not in loc:
+                patch["location"] = " · ".join(x for x in (loc, link) if x)[:255]
+            elif not link and "jazz" not in loc.lower():
+                patch["location"] = " · ".join(x for x in (loc, "Jazz") if x)[:255]
+        if "attendees" in data:
+            me = self._call(lambda src: src.me()).lower()
+            patch["required"] = [a for a in (_emails(data["attendees"]) if data["attendees"] else []) if a.lower() != me]
+        if "optional" in data:
+            me = self._call(lambda src: src.me()).lower()
+            patch["optional"] = [a for a in (_emails(data["optional"]) if data["optional"] else []) if a.lower() != me]
+        if "room" in data:
+            patch["room"] = _emails([data["room"]])[0] if data["room"] else ""
+        if "free_busy" in data:
+            if data["free_busy"] not in FREE_BUSY_VALUES:
+                raise ValueError("free_busy: " + ", ".join(FREE_BUSY_VALUES))
+            patch["free_busy"] = data["free_busy"]
+        if "private" in data:
+            patch["private"] = bool(data["private"])
+        if "reminder" in data:
+            rem = data["reminder"]
+            if rem is not None and (not isinstance(rem, int) or isinstance(rem, bool) or not 0 <= rem <= 40320):
+                raise ValueError("Напоминание — целое число минут или null")
+            patch["reminder"] = rem
+        if "categories" in data:
+            patch["categories"] = [str(c).strip()[:60] for c in (data["categories"] or []) if str(c).strip()][:20]
+        ev = self._call(lambda src: src.update_event(event_id, patch, scope=scope))
+        cats_mod.paint(self.categories(), [ev])
+        return _with_link(ev, patch.get("body") or "")
+
+    def delete_event(self, event_id: str, scope: str = "occurrence", message: str = "") -> dict:
+        """Отмена или удаление встречи из календаря."""
+        if not event_id:
+            raise ValueError("Нужен id события")
+        if scope not in SCOPES:
+            raise ValueError("scope: occurrence или series")
+        return self._call(lambda src: src.delete_event(event_id, scope=scope, message=(message or "").strip()[:2000]))
+
+    def respond_event(self, event_id: str, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
+                      proposed_end: Optional[datetime] = None, send: bool = True, scope: str = "occurrence") -> dict:
+        """Ответ на любую встречу напрямую по calendar_id (включая смену ответа или «принять без ответа»)."""
+        if not event_id:
+            raise ValueError("Нужен id события")
+        if answer not in ANSWERS:
+            raise ValueError("answer: " + ", ".join(ANSWERS))
+        if scope not in SCOPES:
+            raise ValueError("scope: occurrence или series")
+        message = (message or "").strip()
+        if len(message) > 4000:
+            raise ValueError("Комментарий не длиннее 4000 символов")
+        if (proposed_start is None) != (proposed_end is None):
+            raise ValueError("Другое время — это и начало, и конец")
+        if not send and (message or proposed_start is not None):
+            raise ValueError("Без отправки ответа нельзя приложить комментарий или другое время")
+        if proposed_start is not None:
+            if answer == "accept":
+                raise ValueError("Другое время предлагают с ответом «под вопросом» или «отклонить»")
+            if proposed_end <= proposed_start or proposed_end - proposed_start > timedelta(days=1):
+                raise ValueError("Другое время: конец позже начала, не больше суток")
+        # если есть связанное приглашение в БД — обновим и его статус
+        linked = next((i for i in self.db.invites() if i.get("calendar_id") == event_id and i.get("kind") == "request"), None)
+        item_id = linked.get("item_id") if (linked and linked.get("status") != "done") else None
+        result = self._call(lambda src: src.respond(item_id, event_id, answer, message, proposed_start, proposed_end,
+                                                    send=send, scope=scope))
+        if linked:
+            answered = {"answer": answer, "at": now_iso(), "message": message or None,
+                        "proposed_start": proposed_start.astimezone(timezone.utc).isoformat(timespec="seconds")
+                        if proposed_start else None,
+                        "proposed_end": proposed_end.astimezone(timezone.utc).isoformat(timespec="seconds")
+                        if proposed_end else None, "by": "me", "sent": send}
+            self.db.update_invite(linked["id"], "done", {"my_response": result["my_response"], "answered": answered})
+        return {"id": event_id, "my_response": result["my_response"], "sent": send}
+
+    def remove_cancelled_invite(self, iid: int) -> dict:
+        """Удалить отменённую встречу из календаря Exchange и закрыть карточку отмены."""
+        inv = self.db.invite(iid)
+        if inv is None:
+            raise KeyError(iid)
+        if inv.get("calendar_id"):
+            try:
+                self._call(lambda src: src.delete_event(inv["calendar_id"], scope="occurrence", message=""))
+            except CalendarError:
+                pass
+        return self.db.update_invite(iid, "done", {"removed": True})
+
+    def attachment(self, event_id: str, attachment_id: str) -> Optional[tuple]:
+        if not event_id or not attachment_id:
+            raise ValueError("Нужны event_id и attachment_id")
+        return self._call(lambda src: src.attachment(event_id, attachment_id))
+
+    def search_events(self, query: str, start: Optional[datetime] = None, end: Optional[datetime] = None) -> List[dict]:
+        """Поиск встреч по теме, месту, организатору и категориям."""
+        q = (query or "").strip().lower().replace("ё", "е")
+        if len(q) < 2:
+            raise ValueError("Введите хотя бы две буквы для поиска")
+        now = datetime.now(timezone.utc)
+        s = start or (now - timedelta(days=30))
+        e = end or (now + timedelta(days=90))
+        # Exchange view поддерживает до 62 дней за вызов — разбиваем на чанки
+        found, cur = [], s
+        while cur < e:
+            nxt = min(e, cur + timedelta(days=60))
+            found.extend(self.events(cur, nxt))
+            cur = nxt
+        seen, out = set(), []
+        words = [w for w in q.split() if w]
+        for ev in found:
+            key = (ev.get("id"), ev.get("start"))
+            if key in seen:
+                continue
+            seen.add(key)
+            hay = " ".join([ev.get("subject") or "", ev.get("location") or "", ev.get("organizer") or "",
+                            ev.get("organizer_name") or "", " ".join(ev.get("categories") or []),
+                            ev.get("category") or ""]).lower().replace("ё", "е")
+            if all(w in hay for w in words):
+                out.append(ev)
+        return sorted(out, key=lambda x: x["start"])[:50]
+
+    def parse_command_llm(self, text: str, known_people: Sequence[dict] = ()) -> dict:
+        """Умный разбор фразы планирования через GigaCode; при недоступности LLM — мягкий fallback."""
+        import json as _json
+        text = (text or "").strip()[:1000]
+        if not text:
+            return {"used_llm": False}
+        if not self.check_llm().get("ready"):
+            return {"used_llm": False}
+        now_local = datetime.now().astimezone()
+        people_hint = "\n".join("- {} <{}>".format(p.get("name") or "", p.get("email") or "")
+                                for p in list(known_people)[:40] if p.get("email"))
+        prompt = (
+            "Разбери запрос на создание встречи в JSON. Сейчас {now} ({wd}).\n"
+            "Известные коллеги:\n{people}\n\n"
+            "Запрос: {text}\n\n"
+            "Верни ТОЛЬКО JSON без пояснений со следующими опциональными полями:\n"
+            '{{"subject": "тема или пусто", "duration": число_минут, "attendees": ["email"], '
+            '"optional": ["email"], "from_date": "YYYY-MM-DD", "days": число_дней, '
+            '"all_day": false, "online": true, "body": "повестка или пусто", '
+            '"recurrence": null или {{"freq": "daily|weekly|monthly", "interval": 1, "count": 4}}}}'
+        ).format(now=now_local.strftime("%Y-%m-%d %H:%M"), wd=now_local.strftime("%A"),
+                 people=people_hint or "(нет)", text=text)
+        try:
+            raw = self.llm().complete(prompt, timeout=15)
+            m = re.search(r"\{.*\}", raw or "", re.S)
+            parsed = _json.loads(m.group(0)) if m else None
+            if isinstance(parsed, dict):
+                parsed["used_llm"] = True
+                return parsed
+        except Exception:  # noqa: BLE001
+            pass
+        return {"used_llm": False}
 
     # --- люди и переговорные ----------------------------------------------------
     def free_busy(self, emails: Sequence[str], start: datetime, end: datetime) -> Dict[str, dict]:
@@ -663,3 +861,29 @@ def is_login(name: Optional[str], email: str) -> bool:
     if not n or "@" in n or "\\" in n:
         return True
     return n.lower() == email.split("@")[0].lower() or (" " not in n and "," not in n and bool(LOGIN_RE.fullmatch(n)))
+
+
+def _clean_recurrence(spec) -> dict:
+    if not isinstance(spec, dict):
+        raise ValueError("recurrence — объект")
+    freq = str(spec.get("freq") or "")
+    if freq not in ("daily", "weekly", "monthly"):
+        raise ValueError("recurrence.freq: daily, weekly или monthly")
+    interval = int(spec.get("interval") or 1)
+    if not 1 <= interval <= 52:
+        raise ValueError("recurrence.interval: от 1 до 52")
+    out = {"freq": freq, "interval": interval}
+    if spec.get("count") is not None:
+        count = int(spec["count"])
+        if not 1 <= count <= 100:
+            raise ValueError("recurrence.count: от 1 до 100")
+        out["count"] = count
+    if spec.get("until"):
+        parse_iso(str(spec["until"]))
+        out["until"] = str(spec["until"])
+    if spec.get("weekdays"):
+        wds = [int(d) for d in spec["weekdays"]]
+        if not all(0 <= d <= 6 for d in wds):
+            raise ValueError("recurrence.weekdays: числа 0..6")
+        out["weekdays"] = sorted(set(wds))
+    return out

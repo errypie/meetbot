@@ -3,9 +3,12 @@ import { api, type Category } from '../api'
 import { Panel } from './Panel'
 import { Loading, Skeleton } from './Loader'
 
-const FREE: [Category['when_free'], string][] = [['', 'ничего не делать'], ['accept', 'принять'], ['tentative', 'под вопросом']]
+const FREE: [Category['when_free'], string][] = [
+  ['', 'ничего не делать'], ['accept', 'принять'], ['accept_silent', 'принять без ответа'], ['tentative', 'под вопросом'],
+]
 const BUSY: [Category['when_busy'], string][] = [
-  ['', 'ничего не делать'], ['tentative', 'под вопросом'], ['decline', 'отклонить'], ['propose', 'отклонить и предложить другое время'],
+  ['', 'ничего не делать'], ['accept_silent', 'принять без ответа'], ['tentative', 'под вопросом'],
+  ['decline', 'отклонить'], ['propose', 'отклонить и предложить другое время'],
 ]
 const PALETTE = ['#0070eb', '#5856d6', '#af52de', '#c41e3a', '#ac6300', '#34c759', '#00a3a3', '#8e8e93']
 const blank = (n: number): Category => ({
