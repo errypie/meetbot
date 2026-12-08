@@ -758,3 +758,237 @@ class LoginTest(unittest.TestCase):
         self.assertEqual(str(EWSTimeZone.from_ms_id("UTC+05:00")), "Etc/GMT-5")
         self.assertEqual(str(EWSTimeZone.from_ms_id("(UTC+03:00) Moscow")), "Europe/Moscow")
         self.assertEqual(str(EWSTimeZone.from_ms_id("tzone://Microsoft/Custom")), "UTC")
+
+
+class SilentReply(unittest.TestCase):
+    """«Принять без ответа» в настоящем Exchange: SaveOnly с папкой, лишний черновик ответа удаляется."""
+
+    def test_save_only_reply_has_folder_and_drops_draft(self):
+        from unittest import mock
+        try:
+            from exchangelib.items import SAVE_ONLY
+        except ImportError:
+            self.skipTest("нет exchangelib")
+        from meetbot.exchange import ExchangeCalendar
+
+        src = ExchangeCalendar.__new__(ExchangeCalendar)
+        src.account = account = mock.MagicMock()
+        item = mock.MagicMock(id="AAA", changekey="CK", type="Single")
+        src._fresh = lambda i: item if i else None
+        draft = mock.MagicMock(is_draft=True, item_class="IPM.Schedule.Meeting.Resp.Pos")
+        meeting = mock.MagicMock(is_draft=False, item_class="IPM.Appointment")
+        account.fetch.return_value = [draft, meeting]
+        with mock.patch("exchangelib.items.AcceptItem") as accept:
+            accept.return_value.send.return_value = [mock.MagicMock(id="D1", changekey="c1"),
+                                                     mock.MagicMock(id="AAA", changekey="CK")]
+            out = src.respond("AAA", None, "accept", send=False)
+        self.assertEqual(out, {"my_response": "Accept"})
+        self.assertIs(accept.call_args.kwargs["folder"], account.drafts)
+        accept.return_value.send.assert_called_once_with(message_disposition=SAVE_ONLY)
+        draft.delete.assert_called_once()
+        meeting.delete.assert_not_called()
+        item.accept.assert_not_called()
+
+
+class Mentions(unittest.TestCase):
+    """«/Фамилия» в чате: контакты, поиск по падежу, точные участники и «после 14:00»."""
+    setUpClass = classmethod(Api.setUpClass.__func__)
+    tearDownClass = classmethod(Api.tearDownClass.__func__)
+    call = Api.call
+
+    def test_contacts_inflected_search_and_rank(self):
+        db = Database(os.path.join(tempfile.mkdtemp(), "c.db"))
+        db.contacts_upsert([{"email": "Lykov.AV@sber.example", "name": "Лыков Андрей Викторович"},
+                            {"email": "lykova.ea@sber.example", "name": "Лыкова Елена"}], "outlook")
+        self.assertEqual({p["email"] for p in db.contacts_search("Лыковым")},
+                         {"lykov.av@sber.example", "lykova.ea@sber.example"})
+        self.assertEqual(db.contacts_search("лыкова")[0]["email"], "lykova.ea@sber.example")
+        self.assertEqual(db.contacts_search("lykov.av")[0]["name"], "Лыков Андрей Викторович")
+        db.contact_used("lykov.av@sber.example")
+        self.assertEqual(db.contacts_search("Лык")[0]["email"], "lykov.av@sber.example")
+        db.contacts_upsert([{"email": "lykov.av@sber.example", "name": ""}], "invite")  # пустое ФИО не затирает
+        self.assertEqual(db.contacts_search("Лыков")[0]["name"], "Лыков Андрей Викторович")
+
+    def test_people_search_inflected_and_contacts_api(self):
+        status, data, _ = self.call("GET", "/api/people?q=" + urllib.request.quote("Петровой"))
+        self.assertEqual(status, 200)
+        self.assertEqual(data["people"][0]["name"], "Петрова Анна")
+        status, data, _ = self.call("POST", "/api/contacts", {"email": "new.person@omega.example.ru", "name": "Новиков Пётр"})
+        self.assertEqual((status, data["contacts"][0]["name"]), (200, "Новиков Пётр"))
+        status, data, _ = self.call("GET", "/api/people?q=" + urllib.request.quote("Новикову"))
+        self.assertIn("new.person@omega.example.ru", [p["email"] for p in data["people"]])
+        self.assertEqual(self.call("POST", "/api/contacts", {"email": "nope"})[0], 400)
+        status, data, _ = self.call("DELETE", "/api/contacts?email=new.person@omega.example.ru")
+        self.assertTrue(data["deleted"])
+
+    def test_chat_mentions_are_exact_attendees_after_time(self):
+        body = {"text": "поставь встречу на завтра после 14:00 c Сидоровым",
+                "mentions": [{"email": "sidorov.mk@sigma.example.ru", "name": "Сидоров Максим", "label": "Сидоровым"}]}
+        status, data, _ = self.call("POST", "/api/assistant/chat", body)
+        self.assertEqual(status, 200)
+        reply = data["reply"]
+        self.assertEqual(reply["kind"], "draft")
+        self.assertEqual([a["email"] for a in reply["payload"]["attendees"]], ["sidorov.mk@sigma.example.ru"])
+        from meetbot.slots import local_tz
+        first = parse_iso(reply["payload"]["slots"][0]["start"]).astimezone(local_tz())
+        self.assertGreaterEqual((first.hour, first.minute), (14, 0))
+        self.assertEqual(data["user"]["payload"]["mentions"][0]["email"], "sidorov.mk@sigma.example.ru")
+        bad = dict(body, mentions=[{"email": "x"}])
+        self.assertEqual(self.call("POST", "/api/assistant/chat", bad)[0], 400)
+
+    def test_after_hours_is_not_duration(self):
+        from meetbot.assistant import _parse_schedule_params
+        from meetbot.slots import local_tz
+        now = datetime(2026, 12, 8, 10, 0, tzinfo=local_tz())
+        duration, start, days, _h, _t = _parse_schedule_params("поставь встречу завтра после 14 часов на 1 час", now)
+        self.assertEqual((duration, start.hour, start.day, days), (60, 14, 9, 1))
+        duration, start, *_ = _parse_schedule_params("созвон с 15:30 на 45 минут завтра", now)
+        self.assertEqual((duration, start.hour, start.minute), (45, 15, 30))
+
+
+class DayContext(unittest.TestCase):
+    """Единый контекст на день: прокси получает историю, gigacode-serve — одна живая сессия."""
+
+    def setUp(self):
+        self.worker = Worker(Database(os.path.join(tempfile.mkdtemp(), "m.db")), FakeCalendar)
+        db = self.worker.db
+        db.add_chat_message("user", "text", "Что у меня с Петровой?")
+        db.add_chat_message("assistant", "text", "Завтра в 11:00 синк с Петровой Анной.")
+        self.q = db.add_chat_message("user", "text", "А можно его перенести?")
+
+    def test_proxy_gets_todays_history(self):
+        from meetbot import assistant
+        seen = {}
+
+        class Proxy:
+            backend = "proxy"
+
+            def complete(self, prompt, system="", timeout=None, history=None):
+                seen.update(prompt=prompt, history=history, system=system)
+                return "ok"
+        self.worker.llm = lambda: Proxy()
+        now = datetime.now(timezone.utc)
+        self.assertEqual(assistant.ask_with_context(self.worker, "вопрос", now, self.q["id"]), "ok")
+        self.assertEqual([h["role"] for h in seen["history"]], ["user", "assistant"])
+        self.assertIn("Петровой Анной", seen["history"][1]["content"])
+        self.assertIn("разговор", seen["system"])
+
+    def test_serve_reuses_day_session_and_recovers(self):
+        from meetbot import assistant
+        from meetbot.llm import SessionGone
+        calls = {"open": 0, "said": []}
+
+        class Serve:
+            backend = "serve"
+            gone = False
+
+            def session_open(self, title):
+                calls["open"] += 1
+                return "sid{}".format(calls["open"])
+
+            def session_close(self, sid):
+                pass
+
+            def session_say(self, sid, text, timeout=None):
+                if Serve.gone:
+                    Serve.gone = False
+                    raise SessionGone("нет сессии")
+                calls["said"].append((sid, text))
+                return "ответ"
+        self.worker.llm = lambda: Serve()
+        now = datetime.now(timezone.utc)
+        assistant.ask_with_context(self.worker, "вопрос 1", now, self.q["id"])
+        sid, first = calls["said"][0]
+        self.assertIn("Петровой Анной", first)  # день пересказан новой сессии
+        bot = self.worker.db.add_chat_message("assistant", "text", "ответ")
+        assistant._mark_seen(self.worker, bot["id"])
+        q2 = self.worker.db.add_chat_message("user", "text", "ещё вопрос")
+        assistant.ask_with_context(self.worker, "вопрос 2", now, q2["id"])
+        self.assertEqual(calls["open"], 1)
+        self.assertEqual(calls["said"][1], (sid, "вопрос 2"))  # уже знает разговор — ничего не досылаем
+        Serve.gone = True  # serve перезапустили
+        q3 = self.worker.db.add_chat_message("user", "text", "и ещё")
+        assistant.ask_with_context(self.worker, "вопрос 3", now, q3["id"])
+        self.assertEqual(calls["open"], 2)
+        self.assertIn("Петровой Анной", calls["said"][2][1])
+        assistant.reset_context(self.worker)
+        self.assertEqual(self.worker.db.get_state(assistant.SESSION_STATE), {})
+
+
+class SSE(unittest.TestCase):
+    def test_parse_events(self):
+        from meetbot.llm import _sse_events
+        raw = [b"retry: 3000\n", b"\n", b"id: 5\n", b"event: turn_complete\n",
+               b'data: {"id": 5, "type": "turn_complete", "data": {"promptId": "p"}}\n', b"\n", b": ping\n", b"\n"]
+        events = list(_sse_events(raw))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["data"]["promptId"], "p")
+
+
+class ServeSession(unittest.TestCase):
+    """Клиент живой сессии против заглушки gigacode-serve: POST /session, /prompt и поток /events."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prompts = []
+
+        class Fake(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, code, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if self.path == "/session":
+                    return self._json(200, {"sessionId": "s1"})
+                if self.path == "/session/s1/prompt":
+                    cls.prompts.append(data["prompt"][0]["text"])
+                    return self._json(202, {"promptId": "p{}".format(len(cls.prompts)), "lastEventId": 10})
+                self._json(404, {"error": {"message": "No session", "code": "session_not_found"}})
+
+            def do_GET(self):
+                if self.path != "/session/s1/events" or self.headers.get("Last-Event-ID") != "10":
+                    return self._json(404, {"error": {"message": "No session"}})
+                pid = "p{}".format(len(cls.prompts))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                frames = [
+                    {"id": 11, "type": "session_update", "data": {"promptId": "other", "update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"text": "чужое"}}}},
+                    {"id": 12, "type": "session_update", "data": {"promptId": pid, "update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"text": "Помню: "}}}},
+                    {"id": 13, "type": "session_update", "data": {"promptId": pid, "update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"text": "синк с Петровой."}}}},
+                    {"id": 14, "type": "turn_complete", "data": {"promptId": pid, "stopReason": "end_turn"}},
+                ]
+                self.wfile.write(b": ping\n\n")
+                for f in frames:
+                    self.wfile.write("id: {}\nevent: {}\ndata: {}\n\n".format(
+                        f["id"], f["type"], json.dumps(f, ensure_ascii=False)).encode())
+                self.wfile.flush()
+
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.client = LLMClient("serve", serve_url="http://127.0.0.1:{}".format(cls.httpd.server_port), timeout=5)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def test_open_say_and_gone(self):
+        from meetbot.llm import SessionGone
+        sid = self.client.session_open("meetbot · тест")
+        self.assertEqual(sid, "s1")
+        self.assertEqual(self.client.session_say(sid, "что было утром?"), "Помню: синк с Петровой.")
+        self.assertEqual(self.prompts[-1], "что было утром?")
+        with self.assertRaises(SessionGone):
+            self.client.session_say("dead", "привет")

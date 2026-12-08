@@ -194,6 +194,7 @@ class Worker:
             self.status["last_error"] = str(e)[:500]
             return 0
         new_ids = [iid for iid in (self.db.add_invite(inv) for inv in found) if iid is not None]
+        self._remember_people(found)
         if found:
             self.db.set_state("watermark", max(i["received_at"] for i in found))
         self.status.update(last_error=None, last_ok=now_iso())
@@ -355,6 +356,22 @@ class Worker:
         return found[0] if found else None
 
     # --- адресная книга -------------------------------------------------------------
+    def _remember_people(self, invites: Sequence[dict]) -> None:
+        """Организаторы и участники пришедших приглашений — в мои контакты (для подсказок «/Фамилия»)."""
+        people = []
+        for inv in invites:
+            people += [{"email": p.get("email"), "name": p.get("name")}
+                       for p in (inv.get("required") or []) + (inv.get("optional") or [])]
+            if inv.get("organizer"):
+                people.append({"email": inv["organizer"], "name": inv.get("organizer_name")})
+        try:
+            me = self._call(lambda src: src.me()).lower()
+        except CalendarError:
+            me = ""
+        people = [p for p in people if p.get("email") and p["email"].lower() != me]
+        if people:
+            self.db.contacts_upsert(people, "invite")
+
     def search_people(self, query: str) -> List[dict]:
         query = " ".join((query or "").split())
         if len(query) < 2:
@@ -362,7 +379,26 @@ class Worker:
         if len(query) > 100:
             raise ValueError("Слишком длинный запрос")
         me = self._call(lambda src: src.me()).lower()
-        return [p for p in self._call(lambda src: src.search_people(query, PEOPLE_LIMIT)) if p["email"].lower() != me]
+        if not self.db.get_state("contacts_seeded"):
+            # первый поиск после обновления: в контакты — все из уже сохранённых приглашений
+            self._remember_people(self.db.invites(limit=1000))
+            self.db.set_state("contacts_seeded", True)
+        error = None
+        try:
+            remote = self._call(lambda src: src.search_people(query, PEOPLE_LIMIT))
+            if not remote and len(query.split()) == 1 and len(query) >= 6 and "@" not in query:
+                # «/Лыковым» → адресная книга ищет по началу слова, падеж отрезаем: «Лыков»
+                remote = self._call(lambda src: src.search_people(query[:-2], PEOPLE_LIMIT))
+        except CalendarError as e:
+            error, remote = e, []  # Exchange недоступен — подскажем хотя бы из своих контактов
+        remote = [p for p in remote if p["email"].lower() != me]
+        self.db.contacts_upsert(remote, "outlook")  # заодно должность и отдел для уже знакомых
+        mine = [p for p in self.db.contacts_search(query, PEOPLE_LIMIT) if p["email"] != me]
+        if error and not mine:
+            raise error
+        seen = {p["email"].lower() for p in mine}
+        merged = mine + [dict(p, source="outlook") for p in remote if p["email"].lower() not in seen]
+        return merged[:PEOPLE_LIMIT]
 
     # --- фото ----------------------------------------------------------------------
     def photo(self, email: str) -> Optional[tuple]:
@@ -628,6 +664,8 @@ class Worker:
             categories=cats, recurrence=rec))
         cats_mod.paint(self.categories(), [ev])
         self._invalidate_cache("events:", "event:", "invite_detail:")
+        for email in required + optional:
+            self.db.contact_used(email)  # с кем ставлю встречи — тот первым в подсказках
         return _with_link(ev, body or "")
 
     def update_event(self, event_id: str, data: dict) -> dict:
@@ -787,7 +825,7 @@ class Worker:
                 out.append(ev)
         return sorted(out, key=lambda x: x["start"])[:50]
 
-    def parse_command_llm(self, text: str, known_people: Sequence[dict] = ()) -> dict:
+    def parse_command_llm(self, text: str, known_people: Sequence[dict] = (), context: str = "") -> dict:
         """Умный разбор фразы планирования через GigaCode; при недоступности LLM — мягкий fallback."""
         import json as _json
         text = (text or "").strip()[:1000]
@@ -801,6 +839,7 @@ class Worker:
         prompt = (
             "Разбери запрос на создание встречи в JSON. Сейчас {now} ({wd}).\n"
             "Известные коллеги:\n{people}\n\n"
+            "{context}"
             "Запрос: {text}\n\n"
             "Верни ТОЛЬКО JSON без пояснений со следующими опциональными полями:\n"
             '{{"subject": "тема или пусто", "duration": число_минут, "attendees": ["email"], '
@@ -808,7 +847,9 @@ class Worker:
             '"all_day": false, "online": true, "body": "повестка или пусто", '
             '"recurrence": null или {{"freq": "daily|weekly|monthly", "interval": 1, "count": 4}}}}'
         ).format(now=now_local.strftime("%Y-%m-%d %H:%M"), wd=now_local.strftime("%A"),
-                 people=people_hint or "(нет)", text=text)
+                 people=people_hint or "(нет)", text=text,
+                 context="Сегодняшний разговор (на него могут ссылаться: «с ним же», «перенеси её»):\n{}\n\n".format(
+                     context[-3000:]) if context else "")
         try:
             raw = self.llm().complete(prompt, timeout=15)
             m = re.search(r"\{.*\}", raw or "", re.S)

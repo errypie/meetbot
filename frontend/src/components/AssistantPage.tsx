@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, isBank, type Answer, type AssistantFeed, type AssistantMessage, type CalEvent, type Health, type Invite, type Me, type Slot, type WeekStats } from '../api'
 import { hhmm, longDay, shortDay } from '../time'
+import { Composer, type Mention } from './Composer'
 import { InviteCard } from './Invites'
 import { JoinLink } from './JoinLink'
 import { Dots, Loading, Skeleton } from './Loader'
@@ -10,7 +11,7 @@ import { Spark } from './icons'
 import './assistant-page.css'
 
 const prompts = [
-  ['Найти время для встречи', 'Поставь завтра 30 минут с '],
+  ['Найти время для встречи', 'Поставь завтра 30 минут с /'],
   ['Свободные окна', 'Свободные окна завтра'],
   ['Фокус-время', 'Забронируй фокус-время завтра на 1 час'],
   ['Аудит недели', 'Аудит нагрузки недели'],
@@ -118,6 +119,7 @@ export function AssistantPage(p: Props) {
   const { active } = p
   const [feed, setFeed] = useState<AssistantFeed>()
   const [text, setText] = useState('')
+  const [mentions, setMentions] = useState<Mention[]>([])
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
   const [section, setSection] = useState<'chat' | 'invites' | 'audit' | 'agenda'>('chat')
@@ -167,18 +169,22 @@ export function AssistantPage(p: Props) {
   const send = () => {
     const message = text.trim()
     if (!message || request.current) return
+    const people = mentions
     setText('')
+    setMentions([])
     scrollOnReply.current = true
     // сообщение видно сразу, пока ассистент думает
-    setFeed(current => current && { ...current, messages: [...current.messages, { id: -1, role: 'user', kind: 'text', text: message, payload: {} }] })
+    setFeed(current => current && { ...current, messages: [...current.messages,
+      { id: -1, role: 'user', kind: 'text', text: message, payload: { mentions: people } }] })
     void perform('chat', async () => {
       try {
-        const result = await api.assistantChat(message)
+        const result = await api.assistantChat(message, people)
         scrollOnReply.current = true
         setFeed(current => current && { ...current, messages: [...current.messages.filter(m => m.id !== -1), result.user, result.reply] })
       } catch (e) {
         setFeed(current => current && { ...current, messages: current.messages.filter(m => m.id !== -1) })
         setText(message)
+        setMentions(people)
         throw e
       }
     })
@@ -325,7 +331,14 @@ export function AssistantPage(p: Props) {
               </div>
               {feed.messages.map(message => {
                 if (message.kind === 'invite' && !inviteOf(message.payload.invite_id)) return null
-                if (message.role === 'user') return <div className={`assistant-user${message.id === -1 ? ' sending' : ''}`} key={message.id}>{message.text}</div>
+                if (message.role === 'user') {
+                  const people = (message.payload as { mentions?: Mention[] }).mentions ?? []
+                  return <div className={`assistant-user${message.id === -1 ? ' sending' : ''}`} key={message.id}>
+                    {message.text}
+                    {people.length > 0 && <small className="user-mentions">{people.map(m => <span key={m.email} title={m.email}>
+                      <Avatar p={m} size={16} />{m.name}</span>)}</small>}
+                  </div>
+                }
                 return <div className={`assistant-message${message.kind === 'invite' ? ' invite' : ''}`} key={message.id}>
                   <span className="assistant-avatar">{message.kind === 'invite' ? '✉️' : <Spark />}</span>
                   <div className="assistant-message-content">
@@ -359,14 +372,9 @@ export function AssistantPage(p: Props) {
           <div className="assistant-actions">
             {prompts.map(([label, value]) => <button key={label} type="button" className="assistant-chip" onClick={() => prompt(value)}>{label}</button>)}
           </div>
-          <form onSubmit={e => { e.preventDefault(); send() }}>
-            <textarea ref={inputRef} rows={1} aria-label="Сообщение ассистенту" maxLength={2000}
-              placeholder="Напишите ассистенту: создать или перенести встречу, спросить по календарю…"
-              value={text} onChange={e => setText(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }} />
-            <button type="submit" className="btn primary send" disabled={!feed || !!pending || !text.trim()} aria-label="Отправить">
-              {pending === 'chat' ? <Dots size={4} count={3} /> : '↑'}</button>
-          </form>
+          <Composer value={text} onChange={setText} mentions={mentions} onMentions={setMentions} onSubmit={send}
+            inputRef={inputRef} busy={pending === 'chat'} canSend={!!feed && !pending && !!text.trim()}
+            placeholder="Напишите ассистенту: «поставь встречу завтра после 14:00 с /Лыковым». / — участник" />
         </div>}
       </main>
       <div className={`splitter${p.resizing === 'insp' ? ' active' : ''}`} onMouseDown={() => p.onResize('insp')}

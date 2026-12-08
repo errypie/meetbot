@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS photos (
     content_type TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS contacts (
+    email TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    department TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'outlook',
+    uses INTEGER NOT NULL DEFAULT 0,
+    last_used REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     role TEXT NOT NULL,
@@ -279,8 +289,74 @@ class Database:
             self._q("UPDATE chat_messages SET payload = ?, text = ? WHERE id = ?", (p_str, text, mid))
         return self.chat_message(mid)
 
+    def chat_messages_since(self, since: datetime, after_id: int = 0) -> List[dict]:
+        """Сообщения чата, созданные не раньше since (и с id больше after_id), по порядку."""
+        iso = since.astimezone(timezone.utc).isoformat(timespec="seconds")
+        rows = self._q("SELECT id FROM chat_messages WHERE created_at >= ? AND id > ? ORDER BY id LIMIT 500",
+                       (iso, after_id))
+        return [m for m in (self.chat_message(r["id"]) for r in rows) if m]
+
     def clear_chat(self) -> None:
         self._q("DELETE FROM chat_messages")
+
+    # --- мои контакты: все, кого я находил, приглашал и кто меня приглашал -----------
+    def contacts_upsert(self, people: List[dict], source: str) -> None:
+        """Запоминает людей; ФИО, должность и отдел обновляются, только если пришли непустыми."""
+        import time as _time
+        now = _time.time()
+        with self._lock:
+            for p in people:
+                email = (p.get("email") or "").strip().lower()
+                if "@" not in email or len(email) > 254:
+                    continue
+                name, title, dept = ((p.get(k) or "").strip()[:200] for k in ("name", "title", "department"))
+                if name.lower() == email:
+                    name = ""
+                self._conn.execute(
+                    "INSERT INTO contacts(email, name, title, department, source, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(email) DO UPDATE SET name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END, "
+                    "title = CASE WHEN excluded.title != '' THEN excluded.title ELSE title END, "
+                    "department = CASE WHEN excluded.department != '' THEN excluded.department ELSE department END, "
+                    "updated_at = excluded.updated_at",
+                    (email, name, title, dept, source, now))
+            self._conn.commit()
+
+    def contact_used(self, email: str, name: str = "") -> None:
+        """С человеком только что ставили встречу — он поднимается выше в подсказках."""
+        import time as _time
+        self.contacts_upsert([{"email": email, "name": name}], "chat")
+        self._q("UPDATE contacts SET uses = uses + 1, last_used = ? WHERE email = ?", (_time.time(), email.strip().lower()))
+
+    def contact_delete(self, email: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM contacts WHERE email = ?", (email.strip().lower(),))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def contacts_search(self, query: str = "", limit: int = 10) -> List[dict]:
+        """Поиск по началу слов ФИО или адреса, без учёта регистра и «ё». Падеж не мешает:
+        «Лыковым», «Петровой» находят «Лыков», «Петрова». Сначала те, с кем чаще ставили встречи."""
+        words = [w for w in (query or "").lower().replace("ё", "е").replace("/", " ").split() if w]
+        rows = self._q("SELECT * FROM contacts ORDER BY uses DESC, last_used DESC, name LIMIT 5000")
+        exact, near = [], []  # «Лыкова» — сначала Лыкова, а уже потом Лыков по основе «Лыко»
+        for r in rows:
+            local = r["email"].split("@")[0]
+            hay = (r["name"] or "").lower().replace("ё", "е").split() + [r["email"], local] + local.split(".")
+            if not all(any(_prefix(h, w) for h in hay) for w in words):
+                continue
+            person = {"email": r["email"], "name": r["name"] or r["email"], "title": r["title"],
+                      "department": r["department"], "source": "contacts", "uses": r["uses"]}
+            (exact if all(any(h.startswith(w) for h in hay) for w in words) else near).append(person)
+            if len(exact) >= limit:
+                break
+        return (exact + near)[:limit]
+
+
+def _prefix(token: str, word: str) -> bool:
+    """token начинается с word — или с его основы без падежного окончания (для слов от 6 букв)."""
+    if token.startswith(word):
+        return True
+    return len(word) >= 6 and not any(c in word for c in "@.") and token.startswith(word[:-2])
 
 
 def _invite_row(row: sqlite3.Row) -> dict:

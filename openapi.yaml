@@ -122,10 +122,13 @@ paths:
   /api/people:
     get:
       tags: [Календарь]
-      summary: Поиск людей в адресной книге
+      summary: Поиск людей — мои контакты и адресная книга
       description: |
-        По началу фамилии, имени или почты, как подсказки в Outlook (ResolveNames, глобальный список адресов).
-        Не больше 10 человек, без меня. Фото — `GET /api/photo?email=`.
+        Сначала мои контакты (`source: contacts` — все, с кем были встречи или кого находили; выше те, с кем
+        чаще ставлю встречи), затем Outlook (`source: outlook`: глобальный список адресов и личные контакты,
+        ResolveNames). По началу фамилии, имени или почты; падеж не мешает: «Лыковым» находит «Лыков».
+        Не больше 10 человек, без меня. Найденные в Outlook запоминаются в контактах. Фото — `GET /api/photo?email=`.
+        Это же — подсказки «/Фамилия» в поле ввода ассистента.
       parameters:
         - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}, example: петр}
       responses:
@@ -145,8 +148,42 @@ paths:
                         name: {type: string}
                         title: {type: string, description: должность}
                         department: {type: string}
+                        source: {type: string, enum: [contacts, outlook]}
         "400": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /api/contacts:
+    get:
+      tags: [Календарь]
+      summary: Мои контакты (локальная база)
+      description: Сохраняются сами — из приглашений, поиска и созданных встреч. `q` — тот же поиск, что у /api/people.
+      parameters:
+        - {name: q, in: query, required: false, schema: {type: string}}
+      responses:
+        "200": {description: "{contacts: [{email, name, title, department, source, uses}]}"}
+    post:
+      tags: [Календарь]
+      summary: Добавить или обновить контакт вручную
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email}
+                name: {type: string}
+      responses:
+        "200": {description: "{contacts: [контакт]}"}
+        "400": {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [Календарь]
+      summary: Удалить контакт
+      parameters:
+        - {name: email, in: query, required: true, schema: {type: string, format: email}}
+      responses:
+        "200": {description: "{deleted: true|false}"}
+        "400": {$ref: "#/components/responses/Error"}
   /api/photo:
     get:
       tags: [Календарь]
@@ -520,6 +557,10 @@ paths:
   /api/assistant/chat:
     post:
       summary: Отправить сообщение ассистенту
+      description: |
+        Контекст общий на весь день: модель видит сегодняшний разговор (giga-proxy — прошлые реплики в messages;
+        gigacode-serve — одна живая сессия на день, после перезапуска serve пересказываем ей день).
+        «Поставь встречу завтра после 14:00 с /Лыковым» — черновик с окнами, где свободны все участники.
       requestBody:
         required: true
         content:
@@ -529,6 +570,17 @@ paths:
               required: [text]
               properties:
                 text: {type: string, minLength: 1, maxLength: 2000}
+                mentions:
+                  type: array
+                  maxItems: 20
+                  description: Люди, выбранные через «/Фамилия» — точные участники; label — их слово в тексте
+                  items:
+                    type: object
+                    required: [email]
+                    properties:
+                      email: {type: string, format: email}
+                      name: {type: string}
+                      label: {type: string, example: Лыковым}
       responses:
         "200": {description: Сообщение пользователя и ответ ассистента}
         "400": {$ref: "#/components/responses/Error"}

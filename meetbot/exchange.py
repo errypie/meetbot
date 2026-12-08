@@ -118,10 +118,11 @@ class ExchangeCalendar:
         return (data, kind) if kind else None
 
     def search_people(self, query: str, limit: int = 10) -> List[dict]:
-        """Люди из адресной книги по началу фамилии, имени или почты (ResolveNames, как подсказки в Outlook)."""
+        """Люди из адресной книги и моих контактов Outlook по началу фамилии, имени или почты
+        (ResolveNames, как подсказки в Outlook)."""
         try:
             found = self.account.protocol.resolve_names(names=[query], return_full_contact_data=True,
-                                                        search_scope="ActiveDirectory")
+                                                        search_scope="ActiveDirectoryContacts")
         except Exception as e:  # noqa: BLE001
             raise CalendarError("Адресная книга недоступна: {}".format(e)) from e
         out, seen = [], set()
@@ -130,7 +131,7 @@ class ExchangeCalendar:
                 continue  # «ничего не нашлось» приходит исключением в списке
             mailbox, contact = x
             email = _address(mailbox)
-            if not email or email.lower() in seen or (mailbox.mailbox_type or "Mailbox") != "Mailbox":
+            if not email or email.lower() in seen or (mailbox.mailbox_type or "Mailbox") not in ("Mailbox", "Contact"):
                 continue
             seen.add(email.lower())
             out.append({"email": email, "name": mailbox.name or (getattr(contact, "display_name", "") or ""),
@@ -249,7 +250,7 @@ class ExchangeCalendar:
         (ProposedStart/End) Exchange понимает с версии 2013. send=False — «Не отправлять ответ»: ответ
         сохраняется только у меня (SaveOnly), организатор письма не получает.
         """
-        from exchangelib.items import SAVE_ONLY, SEND_AND_SAVE_COPY
+        from exchangelib.items import SEND_AND_SAVE_COPY
 
         item = self._fresh(item_id) or self._fresh(calendar_id)
         if item is None or not hasattr(item, "accept"):
@@ -266,7 +267,10 @@ class ExchangeCalendar:
             kwargs.update(proposed_start=_ews_utc(proposed_start), proposed_end=_ews_utc(proposed_end))
         method = {"accept": item.accept, "tentative": item.tentatively_accept, "decline": item.decline}[answer]
         try:
-            method(message_disposition=SEND_AND_SAVE_COPY if send else SAVE_ONLY, **kwargs)
+            if send:
+                method(message_disposition=SEND_AND_SAVE_COPY, **kwargs)
+            else:
+                self._respond_silently(item, answer, kwargs)
         except Exception as e:  # noqa: BLE001
             if "proposed_start" in kwargs and re.search(r"ProposedStart|supported_from|version", str(e), re.I):
                 raise CalendarError("Сервер Exchange не принимает предложение времени (нужен Exchange 2013 или новее). "
@@ -275,6 +279,33 @@ class ExchangeCalendar:
                 raise CalendarError("Приглашение устарело: организатор его изменил или уже ответили в Outlook") from e
             raise
         return {"my_response": {"accept": "Accept", "tentative": "Tentative", "decline": "Decline"}[answer]}
+
+    def _respond_silently(self, item, answer: str, kwargs: dict) -> None:
+        """«Не отправлять ответ», как в Outlook: статус встречи меняется, организатор письма не получает.
+
+        В EWS это CreateItem с MessageDisposition=SaveOnly. exchangelib требует папку для сохранённого ответа
+        (иначе «Folder must be supplied when in save-only mode»), а Exchange кладёт его черновиком —
+        поэтому сохраняем в «Черновики» и сразу удаляем этот черновик, чтобы там не копились «Принято: …».
+        """
+        from exchangelib.items import SAVE_ONLY, AcceptItem, DeclineItem, TentativelyAcceptItem
+        from exchangelib.properties import ReferenceItemId
+
+        cls = {"accept": AcceptItem, "tentative": TentativelyAcceptItem, "decline": DeclineItem}[answer]
+        reply = cls(account=self.account, folder=self.account.drafts,
+                    reference_item_id=ReferenceItemId(id=item.id, changekey=item.changekey), **kwargs)
+        created = reply.send(message_disposition=SAVE_ONLY)
+        ids = [(r.id, r.changekey) for r in (created if isinstance(created, list) else [created])
+               if getattr(r, "id", None)]
+        if not ids:
+            return
+        try:
+            for draft in self.account.fetch(ids=ids, only_fields=["item_class", "is_draft"]):
+                # удаляем только неотправленный ответ на приглашение, саму встречу (её id тоже бывает в ответе) — нет
+                if (not isinstance(draft, Exception) and getattr(draft, "is_draft", False)
+                        and str(getattr(draft, "item_class", "")).startswith("IPM.Schedule.Meeting.Resp")):
+                    draft.delete()
+        except Exception:  # noqa: BLE001 — ответ уже сохранён; лишний черновик не повод для ошибки
+            pass
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, required: Sequence[str],
                        optional: Sequence[str] = (), room: str = "", location: str = "", body: str = "",

@@ -20,7 +20,7 @@ from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
 from .exchange import CalendarError, NotFound
 from .llm import BACKENDS, LLMError
 from .slots import parse_iso
-from .worker import Worker, hint_for
+from .worker import EMAIL_RE, Worker, hint_for
 
 MAX_BODY = 1024 * 1024
 LOCAL_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1|\[::1\]):\d{1,5}$")
@@ -287,7 +287,28 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", "/api/people")
     def people(self):
+        """Подсказки людей: сначала мои контакты (source=contacts), потом адресная книга Outlook."""
         self._json({"people": self.worker.search_people(self.query().get("q") or "")})
+
+    @route("GET", "/api/contacts")
+    def contacts(self):
+        self._json({"contacts": self.worker.db.contacts_search(self.query().get("q") or "", 200)})
+
+    @route("POST", "/api/contacts")
+    def contact_add(self):
+        b = self.body()
+        email = str(b.get("email") or "").strip()
+        if not EMAIL_RE.match(email):
+            raise ApiError(400, "Неверный адрес: {}".format(email or "(пусто)"), "invalid_request")
+        self.worker.db.contacts_upsert([{"email": email, "name": str(b.get("name") or "")}], "manual")
+        self._json({"contacts": self.worker.db.contacts_search(email, 1)})
+
+    @route("DELETE", "/api/contacts")
+    def contact_delete(self):
+        email = (self.query().get("email") or "").strip()
+        if not email:
+            raise ApiError(400, "Нужен email", "invalid_request")
+        self._json({"deleted": self.worker.db.contact_delete(email)})
 
     @route("GET", "/api/photo")
     def photo(self):
@@ -394,8 +415,17 @@ class Handler(BaseHTTPRequestHandler):
     @route("POST", "/api/assistant/chat")
     def assistant_chat(self):
         b = self.body()
+        raw = b.get("mentions") or []
+        if not isinstance(raw, list) or len(raw) > 20:
+            raise ApiError(400, "mentions — список людей (не больше 20)", "invalid_request")
+        mentions = []
+        for m in raw:
+            email = str((m or {}).get("email") or "").strip() if isinstance(m, dict) else ""
+            if not EMAIL_RE.match(email):
+                raise ApiError(400, "Неверный адрес в mentions: {}".format(email or "(пусто)"), "invalid_request")
+            mentions.append({"email": email, "name": str(m.get("name") or "")[:200], "label": str(m.get("label") or "")[:200]})
         with self.worker.assistant_lock:
-            result = assistant_mod.handle_chat(self.worker, str(b.get("text") or ""))
+            result = assistant_mod.handle_chat(self.worker, str(b.get("text") or ""), mentions)
         self._json(result)
 
     @route("POST", "/api/assistant/commit")
@@ -412,6 +442,7 @@ class Handler(BaseHTTPRequestHandler):
     def assistant_clear(self):
         with self.worker.assistant_lock:
             self.worker.db.clear_chat()
+            assistant_mod.reset_context(self.worker)
         self._json(assistant_mod.build_feed(self.worker))
 
     @route("POST", "/api/poll")

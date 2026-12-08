@@ -179,3 +179,27 @@ button.assistant-chip:hover { background: var(--primary-fixed); }
   .assistant-compose textarea { max-height: 90px }
   .assistant-layout > .assistant-main { min-height: 0 }
 }
+
+/* --- упоминания «/Фамилия» в поле ввода --- */
+.composer { position: relative }
+.mention-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px }
+.mention-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px 2px 3px; border-radius: 99px;
+  background: var(--primary-fixed, #e8efff); color: var(--primary, #0a4fbf); font-size: 12px; font-weight: 550; max-width: 100% }
+.mention-chip button { border: 0; background: none; color: inherit; font-size: 15px; line-height: 1; padding: 0 4px; cursor: pointer; opacity: .7 }
+.mention-chip button:hover { opacity: 1 }
+.mention-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 40; max-height: 300px; overflow-y: auto;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgba(20, 30, 60, .16); padding: 4px }
+.mention-pop > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px;
+  background: none; text-align: left; cursor: pointer; min-width: 0 }
+.mention-pop > button.on { background: var(--low, #f2f4f8) }
+.mention-pop .mention-text { flex: 1; min-width: 0; display: flex; flex-direction: column }
+.mention-pop > button b { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.mention-pop > button small { font-size: 11px; color: var(--on-var); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.mention-pop em.src { font-style: normal; font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 99px; flex: none;
+  background: var(--low, #f2f4f8); color: var(--on-var) }
+.mention-pop em.src.contacts { background: #e6f6ec; color: #17733a }
+.mention-hint { display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 12.5px; color: var(--on-var) }
+.mention-hint.bad { color: var(--error) }
+.user-mentions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 5px; font-size: 11.5px; opacity: .85 }
+.user-mentions > span { display: inline-flex; align-items: center; gap: 4px }
+.assistant-page .assistant-user small.user-mentions { color: rgba(255, 255, 255, .92) }

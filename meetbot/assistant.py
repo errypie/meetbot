@@ -5,6 +5,7 @@ import re
 from datetime import datetime, time as dtime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+from .llm import LLMError, SessionGone, transcript
 from .slots import is_busy, local_tz, parse_iso
 
 WD_NAMES = ("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")
@@ -19,6 +20,96 @@ AUDIT_RE = re.compile(r"(аудит|нагрузк\w*|сколько\s+час\w*
 FREE_RE = re.compile(r"(свободн\w*\s+окн\w*|когда\s+я?\s*свобод\w*|окна\s+на|свободн\w*\s+слот\w*|свободно\s+завтра|свободно\s+сегодня)", re.I)
 HELP_RE = re.compile(r"(помощь|что\s+ты\s+умеешь|как\s+пользоваться|команд\w*|подскаж\w*\s+как)", re.I)
 URL_RE = re.compile(r"https?://\S+")
+EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+# --- единый контекст беседы на день ----------------------------------------------------
+CONTEXT_CHARS = 12000  # сколько последних реплик дня отдаём модели (с конца)
+SESSION_STATE = "assistant_session"  # {day, sid, seen}: живая сессия gigacode-serve на сегодня
+SYSTEM_PROMPT = ("Ты — ИИ-ассистент календаря meetbot. Помогаешь сотруднику с встречами: расписание, приглашения, "
+                 "свободное время, участники. Отвечай кратко, по-деловому, по-русски. Помни весь сегодняшний "
+                 "разговор и опирайся на него, если пользователь ссылается на сказанное раньше.")
+
+
+def _turn(m: dict) -> Optional[dict]:
+    """Сообщение из истории в реплику для модели; черновик — с темой, временем и участниками."""
+    text = (m.get("text") or "").strip()
+    if m.get("kind") == "draft":
+        p = m.get("payload") or {}
+        slots = p.get("slots") or []
+        when = ", ".join("{} {}–{}".format(parse_iso(x["start"]).astimezone(local_tz()).strftime("%d.%m"),
+                                          _hhmm(parse_iso(x["start"])), _hhmm(parse_iso(x["end"]))) for x in slots[:3])
+        who = ", ".join("{} <{}>".format(a.get("name") or "", a.get("email")) for a in p.get("attendees") or [])
+        text += " [черновик «{}», {} мин; варианты: {}; участники: {}; {}]".format(
+            p.get("subject") or "", p.get("duration") or "", when or "нет", who or "только я",
+            "добавлено в календарь" if p.get("committed") else "ещё не подтверждён")
+    if not text:
+        return None
+    return {"role": "user" if m.get("role") == "user" else "assistant", "content": text}
+
+
+def day_history(worker, now: datetime, before_id: Optional[int] = None, after_id: int = 0) -> List[dict]:
+    """Сегодняшние реплики (по местному времени) между after_id и before_id, не длиннее CONTEXT_CHARS."""
+    start = datetime.combine(now.astimezone(local_tz()).date(), dtime(0, 0), local_tz())
+    msgs = worker.db.chat_messages_since(start, after_id)
+    turns = [t for t in (_turn(m) for m in msgs if before_id is None or m["id"] < before_id) if t]
+    out, size = [], 0
+    for t in reversed(turns):
+        size += len(t["content"])
+        if size > CONTEXT_CHARS:
+            break
+        out.append(t)
+    return list(reversed(out))
+
+
+def ask_with_context(worker, prompt: str, now: datetime, user_msg_id: int, timeout: float = 18) -> str:
+    """Вопрос модели с памятью о сегодняшнем разговоре.
+
+    giga-proxy: прошлые реплики дня уходят в messages. gigacode-serve: один живой чат на день — агент сам
+    помнит разговор, а мы досылаем только то, что прошло мимо него (черновики, ответы без модели). Сессия
+    пропала (перезапуск serve) — открываем новую и пересказываем ей весь день.
+    """
+    llm = worker.llm()
+    if llm.backend != "serve":
+        return llm.complete(prompt, SYSTEM_PROMPT, timeout=timeout, history=day_history(worker, now, user_msg_id))
+    day = now.astimezone(local_tz()).date().isoformat()
+    st = worker.db.get_state(SESSION_STATE) or {}
+    for _ in range(2):
+        fresh = st.get("day") != day or not st.get("sid")
+        if fresh:
+            if st.get("sid"):
+                llm.session_close(st["sid"])
+            st = {"day": day, "sid": llm.session_open("meetbot · ассистент · {}".format(day)), "seen": 0}
+            worker.db.set_state(SESSION_STATE, st)
+        missed = day_history(worker, now, user_msg_id, st.get("seen") or 0)
+        text = prompt
+        if missed:
+            text = "Что было в чате без тебя:\n{}\n\n{}".format(transcript(missed), prompt)
+        if fresh:
+            text = "{}\n\n{}".format(SYSTEM_PROMPT, text)
+        try:
+            return llm.session_say(st["sid"], text, timeout=max(timeout, 40))
+        except SessionGone:
+            st = {}
+    raise LLMError("gigacode-serve: не удалось открыть сессию")
+
+
+def _mark_seen(worker, msg_id: int) -> None:
+    """Живая сессия уже знает всё до msg_id включительно — это не нужно пересылать."""
+    st = worker.db.get_state(SESSION_STATE)
+    if st and st.get("sid"):
+        st["seen"] = max(int(st.get("seen") or 0), msg_id)
+        worker.db.set_state(SESSION_STATE, st)
+
+
+def reset_context(worker) -> None:
+    """«Очистить чат»: забываем и сегодняшнюю сессию gigacode-serve."""
+    st = worker.db.get_state(SESSION_STATE)
+    if st and st.get("sid"):
+        try:
+            worker.llm().session_close(st["sid"])
+        except Exception:  # noqa: BLE001
+            pass
+    worker.db.set_state(SESSION_STATE, {})
 
 
 def _norm(s: str) -> str:
@@ -336,9 +427,15 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
     tz = local_tz()
     loc = now.astimezone(tz)
 
+    # «после 14:00», «не раньше 15», «начиная с 14:30» — с какого времени искать. Убираем из текста для
+    # длительности, иначе «после 14 часов» превращалось в встречу на 14 часов.
+    after = re.search(r"(?:после|позже|не\s+раньше|начиная\s+с|(?<![а-я])с)\s+(\d{1,2})(?:[:.](\d{2}))?"
+                      r"(?:\s*(?:час\w*|ч(?![а-я])))?(?![\d:.])", t)
+    t_dur = t[:after.start()] + " " + t[after.end():] if after else t
+
     duration = 30
-    m_min = re.search(r"(\d+)\s*(?:мин|м(?![а-я]))", t)
-    m_hr = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:час\w*|ч(?![а-я]))", t)
+    m_min = re.search(r"(\d+)\s*(?:мин|м(?![а-я]))", t_dur)
+    m_hr = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:час\w*|ч(?![а-я]))", t_dur)
     if m_min:
         duration = int(m_min.group(1))
     elif m_hr:
@@ -347,7 +444,7 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
         duration = 90
     elif "полчаса" in t:
         duration = 30
-    elif re.search(r"(^|[^а-я])час[ау]?(?![а-я])", t):
+    elif re.search(r"(^|[^а-я])час[ау]?(?![а-я])", t_dur):
         duration = 60
     duration = max(15, min(480, duration))
 
@@ -373,12 +470,15 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
                 break
 
     pref_hour: Optional[int] = None
+    pref_min = 0
     explicit_hm = re.search(r"(?:в|на)\s*(\d{1,2})[:.](\d{2})", t)
     explicit_h = re.search(r"(?:в|на)\s*(\d{1,2})\s*(?:час\w*|ч\b|:00)?(?![:\d])", t)
     if explicit_hm:
-        pref_hour = int(explicit_hm.group(1))
-        if pref_hour > 23 or int(explicit_hm.group(2)) > 59:
+        pref_hour, pref_min = int(explicit_hm.group(1)), int(explicit_hm.group(2))
+        if pref_hour > 23 or pref_min > 59:
             raise ValueError("Укажите время в формате ЧЧ:ММ")
+    elif after and int(after.group(1)) <= 23 and int(after.group(2) or 0) <= 59:
+        pref_hour, pref_min = int(after.group(1)), int(after.group(2) or 0)
     elif "после обеда" in t or "во второй половине" in t:
         pref_hour = 13
     elif "вечером" in t or "под вечер" in t:
@@ -389,7 +489,7 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
         pref_hour = int(explicit_h.group(1))
 
     start_h = pref_hour if pref_hour is not None else (0 if base_date > loc.date() else loc.hour)
-    from_dt = datetime.combine(base_date, dtime(max(0, min(23, start_h)), int(explicit_hm.group(2)) if explicit_hm else 0), tz)
+    from_dt = datetime.combine(base_date, dtime(max(0, min(23, start_h)), pref_min if pref_hour is not None else 0), tz)
     if from_dt < loc:
         from_dt = loc
 
@@ -406,13 +506,21 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
     return duration, from_dt, days, pref_hour, topic
 
 
-def _build_draft_reply(worker, text: str, now: datetime) -> dict:
+def _build_draft_reply(worker, text: str, now: datetime, mentions: List[dict] = (), context: str = "") -> dict:
     directory = _known_directory(worker)
     duration, from_dt, days, _pref_h, topic = _parse_schedule_params(text, now)
-    people = _extract_people(worker, text, directory)
+    # люди, выбранные через «/Фамилия», — точно по адресу; их слова не ищем в адресной книге ещё раз
+    people = [{"email": m["email"], "name": m.get("name") or m["email"]} for m in mentions]
+    rest = text
+    for m in mentions:
+        if m.get("label"):
+            rest = rest.replace(m["label"], " ")
+    known = {p["email"].lower() for p in people}
+    people += [p for p in _extract_people(worker, rest, directory) if p["email"].lower() not in known]
+    directory += [p for p in people if p["email"].lower() not in {d["email"].lower() for d in directory}]
 
     # если подключён GigaCode — уточняем тему, участников и длительность через LLM
-    llm_res = worker.parse_command_llm(text, directory)
+    llm_res = worker.parse_command_llm(text, directory, context=context)
     if llm_res.get("used_llm"):
         if isinstance(llm_res.get("subject"), str):
             topic = llm_res["subject"].strip()[:255] or topic
@@ -499,18 +607,26 @@ def _build_draft_reply(worker, text: str, now: datetime) -> dict:
     return worker.db.add_chat_message("assistant", "draft", reply_text, payload)
 
 
-def handle_chat(worker, text: str) -> dict:
-    """Принимает сообщение пользователя, сохраняет в историю и формирует ответ ассистента."""
+def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
+    """Принимает сообщение пользователя, сохраняет в историю и формирует ответ ассистента.
+
+    mentions — люди, выбранные в поле ввода через «/Фамилия» или «/адрес»: [{email, name, label}].
+    """
     clean = (text or "").strip()[:2000]
     if not clean:
         raise ValueError("Пустое сообщение")
-    user_msg = worker.db.add_chat_message("user", "text", clean)
+    mentions = list(mentions or [])
+    payload = {"mentions": [{"email": m["email"], "name": m.get("name") or m["email"]} for m in mentions]} if mentions else None
+    user_msg = worker.db.add_chat_message("user", "text", clean, payload)
+    for m in mentions:
+        worker.db.contact_used(m["email"], m.get("name") or "")
     tz = local_tz()
     now = datetime.now(tz)
 
     # 1. Создание встречи / фокус-блока -> карточка черновика (Preview-Before-Commit)
-    if SCHEDULE_RE.search(clean):
-        bot_msg = _build_draft_reply(worker, clean, now)
+    if SCHEDULE_RE.search(clean) or (mentions and re.search(r"встреч|созвон|окн|время", _norm(clean))):
+        context = transcript(day_history(worker, now, user_msg["id"])[-6:])
+        bot_msg = _build_draft_reply(worker, clean, now, mentions, context)
         return {"user": user_msg, "reply": bot_msg}
 
     # 2. Аудит нагрузки недели
@@ -582,16 +698,19 @@ def handle_chat(worker, text: str) -> dict:
             )
             for e in week_evs[:40]
         ]
+        who = "; ".join("{} <{}>".format(m.get("name") or "", m["email"]) for m in mentions)
         prompt = (
-            "Ты — ИИ-ассистент календаря meetbot. Сейчас {now}.\n"
-            "Расписание пользователя из кэша календаря:\n{sched}\n\n"
-            "Вопрос пользователя: {q}\n"
+            "Сейчас {now}.\n"
+            "Расписание пользователя на эту и следующую неделю (свежее, из календаря):\n{sched}\n\n"
+            "{who}Вопрос пользователя: {q}\n"
             "Ответь кратко, точно и по-деловому на русском языке (2–4 предложения)."
-        ).format(now=now.strftime("%Y-%m-%d %H:%M (%A)"), sched="\n".join(lines) or "(встреч нет)", q=clean)
+        ).format(now=now.strftime("%Y-%m-%d %H:%M (%A)"), sched="\n".join(lines) or "(встреч нет)", q=clean,
+                 who="Упомянуты: {}\n".format(who) if who else "")
         try:
-            ans = (worker.llm().complete(prompt, timeout=18) or "").strip()
+            ans = (ask_with_context(worker, prompt, now, user_msg["id"]) or "").strip()
             if ans:
                 bot_msg = worker.db.add_chat_message("assistant", "text", ans)
+                _mark_seen(worker, bot_msg["id"])
                 return {"user": user_msg, "reply": bot_msg}
         except Exception:  # noqa: BLE001
             pass

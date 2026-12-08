@@ -3,7 +3,7 @@
 export interface Person { email: string; name: string; response?: string }
 export interface Me { email: string; name?: string; fake: boolean; working_hours?: WorkingHours }
 export interface OnlineLink { url: string; kind: 'jazz' | 'teams' | 'zoom' | 'webex'; label: string }
-export interface DirectoryPerson extends Person { title?: string; department?: string }
+export interface DirectoryPerson extends Person { title?: string; department?: string; source?: 'contacts' | 'outlook' | 'address' }
 
 export interface CalEvent {
   id: string | null
@@ -335,8 +335,9 @@ export const api = {
     req<Invite>('POST', `/api/invites/${id}/respond`, p),
   createMeeting: (m: NewMeeting) => req<CalEvent>('POST', '/api/meetings', m),
   assistantFeed: () => req<AssistantFeed>('GET', '/api/assistant/feed'),
-  assistantChat: (text: string) =>
-    req<{ user: AssistantMessage; reply: AssistantMessage }>('POST', '/api/assistant/chat', { text }),
+  /** mentions — люди, выбранные через «/Фамилия»: ассистент берёт их точные адреса и проверяет занятость */
+  assistantChat: (text: string, mentions: { email: string; name: string; label: string }[] = []) =>
+    req<{ user: AssistantMessage; reply: AssistantMessage }>('POST', '/api/assistant/chat', { text, mentions }),
   assistantCommit: (message_id: number, slot_index: number) =>
     req<{ message: AssistantMessage; event?: CalEvent }>('POST', '/api/assistant/commit', { message_id, slot_index }),
   assistantClear: () => req<AssistantFeed>('DELETE', '/api/assistant/chat'),
