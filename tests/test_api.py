@@ -992,3 +992,110 @@ class ServeSession(unittest.TestCase):
         self.assertEqual(self.prompts[-1], "что было утром?")
         with self.assertRaises(SessionGone):
             self.client.session_say("dead", "привет")
+
+
+class ChatReplies(unittest.TestCase):
+    """«Отклони …» в чате: карточка с подтверждением, ответы уходят только после «Отправить»."""
+    setUpClass = classmethod(Api.setUpClass.__func__)
+    tearDownClass = classmethod(Api.tearDownClass.__func__)
+    call = Api.call
+
+    def chat(self, text, mentions=()):
+        status, data, _ = self.call("POST", "/api/assistant/chat", {"text": text, "mentions": list(mentions)})
+        self.assertEqual(status, 200)
+        return data["reply"]
+
+    def open_invite(self, word):
+        status, data, _ = self.call("GET", "/api/invites")
+        return next(i for i in data["invites"] if i["status"] != "done" and word in i["subject"])
+
+    def test_decline_by_subject_and_commit(self):
+        inv = self.open_invite("Завтрак")
+        reply = self.chat("отклони завтрак с комментарием: в это время у меня обучение")
+        self.assertEqual(reply["kind"], "respond")
+        items = reply["payload"]["items"]
+        self.assertEqual([(it["subject"], it["choice"], it["selected"]) for it in items],
+                         [(inv["subject"], "decline", True)])
+        self.assertEqual(items[0]["message"], "В это время у меня обучение")
+        self.assertEqual(self.open_invite("Завтрак")["status"], inv["status"])  # без подтверждения ничего не ушло
+        status, data, _ = self.call("POST", "/api/assistant/respond", {"message_id": reply["id"], "items": [{"index": 0}]})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["message"]["payload"]["committed"])
+        self.assertTrue(data["message"]["payload"]["items"][0]["done"])
+        status, done, _ = self.call("GET", "/api/invites/{}".format(inv["id"]))
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["answered"]["answer"], "decline")
+        self.assertEqual(done["answered"]["message"], "В это время у меня обучение")
+        # повторное подтверждение ничего не отправляет второй раз
+        status, again, _ = self.call("POST", "/api/assistant/respond", {"message_id": reply["id"], "items": [{"index": 0}]})
+        self.assertEqual((status, again["message"]["id"]), (200, reply["id"]))
+
+    def test_rules_card_and_choice_override(self):
+        reply = self.chat("ответь на приглашения по правилам категорий")
+        self.assertEqual(reply["kind"], "respond")
+        items = reply["payload"]["items"]
+        self.assertTrue(items and all(it["selected"] for it in items))
+        self.assertTrue(all(it["note"] for it in items))  # почему: «Инциденты: время свободно — принять»
+        idx = next(i for i, it in enumerate(items) if "Разбор инцидента" in it["subject"])
+        status, data, _ = self.call("POST", "/api/assistant/respond",
+                                    {"message_id": reply["id"], "items": [{"index": idx, "choice": "accept_silent"}]})
+        self.assertEqual(status, 200)
+        it = data["message"]["payload"]["items"][idx]
+        self.assertTrue(it["done"])
+        self.assertEqual(it["choice"], "accept_silent")
+        inv = next(i for i in self.call("GET", "/api/invites")[1]["invites"] if i["id"] == items[idx]["invite_id"])
+        self.assertEqual((inv["answered"]["answer"], inv["answered"]["sent"]), ("accept", False))
+
+    def test_vague_request_marks_nothing_and_bad_input(self):
+        open_invites = [i for i in self.call("GET", "/api/invites")[1]["invites"]
+                        if i["status"] != "done" and i["kind"] == "request"]
+        reply = self.chat("отклони встречу")
+        self.assertEqual(reply["kind"], "respond")
+        items = reply["payload"]["items"]
+        self.assertTrue(all(it["kind"] == "invite" for it in items))
+        # без подробностей: одно приглашение — отмечено, несколько — ничего не отмечено, выбирает человек
+        self.assertEqual([it["selected"] for it in items], [len(open_invites) == 1] * len(items))
+        self.assertEqual(self.call("POST", "/api/assistant/respond", {"message_id": reply["id"], "items": []})[0], 400)
+        self.assertEqual(self.call("POST", "/api/assistant/respond",
+                                   {"message_id": reply["id"], "items": [{"index": 99}]})[0], 400)
+        self.assertEqual(self.call("POST", "/api/assistant/respond",
+                                   {"message_id": reply["id"], "items": [{"index": 0, "choice": "zzz"}]})[0], 400)
+        self.assertEqual(self.call("POST", "/api/assistant/respond", {"message_id": 999999, "items": [{"index": 0}]})[0], 404)
+        nothing = self.chat("отклони «Совещание, которого нет»")
+        self.assertEqual(nothing["kind"], "text")
+
+    def test_decline_calendar_meeting_not_from_mail(self):
+        reply = self.chat("откажись от архитектурного комитета в четверг")
+        items = reply["payload"]["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual((items[0]["kind"], items[0]["choice"]), ("event", "decline"))
+        status, data, _ = self.call("POST", "/api/assistant/respond", {"message_id": reply["id"], "items": [{"index": 0}]})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["message"]["payload"]["items"][0]["done"])
+
+    def test_stale_card_does_not_answer_twice(self):
+        rules = self.chat("ответь на приглашения по правилам категорий")
+        idx = next(i for i, it in enumerate(rules["payload"]["items"]) if "Демо" in it["subject"])
+        one = self.chat("отклони демо")
+        self.assertEqual(self.call("POST", "/api/assistant/respond", {"message_id": one["id"], "items": [{"index": 0}]})[0], 200)
+        status, data, _ = self.call("POST", "/api/assistant/respond",
+                                    {"message_id": rules["id"], "items": [{"index": idx}]})
+        self.assertEqual(status, 200)
+        it = data["message"]["payload"]["items"][idx]
+        self.assertFalse(it["done"])
+        self.assertIn("Уже отвечено: отклонено", it["error"])
+        inv = next(i for i in self.call("GET", "/api/invites")[1]["invites"] if i["id"] == it["invite_id"])
+        self.assertEqual(inv["answered"]["answer"], "decline")
+
+    def test_phrases(self):
+        from meetbot import replies
+        from meetbot.slots import local_tz
+        now = datetime(2026, 12, 8, 10, 0, tzinfo=local_tz())
+        self.assertIsNone(replies._dates("отклони завтрак", now))
+        self.assertEqual(replies._dates("отклони завтрашний синк", now), {now.date() + timedelta(days=1)})
+        self.assertEqual(replies._answer("отклони и предложи другое время"), ("propose", True))
+        self.assertEqual(replies._answer("прими без ответа"), ("accept", False))
+        self.assertEqual(replies._answer("отклони по правилам категорий")[0], "rules")
+        self.assertEqual(replies._comment("отклони синк, напиши что я в отпуске"), ("отклони синк, ", "Я в отпуске"))
+        self.assertTrue(replies.wants("Отклони созвон с Петровой"))
+        self.assertFalse(replies.wants("Поставь созвон с Петровой"))

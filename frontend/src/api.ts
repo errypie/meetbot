@@ -253,11 +253,35 @@ export interface WeekStats {
   load_pct: number
   by_day: { day: string; hours: number }[]
 }
+/** Ответ на встречу из карточки «Ответить на встречи»: *_silent — без письма организатору, propose — с другим временем */
+export type ReplyChoice = 'decline' | 'decline_silent' | 'propose' | 'tentative' | 'accept' | 'accept_silent'
+export interface ReplyItem {
+  kind: 'invite' | 'event'
+  invite_id: number | null
+  event_id: string | null
+  subject: string
+  start: string
+  end: string
+  organizer_name: string
+  category: string | null
+  category_color: string | null
+  choice: ReplyChoice
+  proposed: Slot | null
+  /** Комментарий организатору: из команды или из правил категории */
+  message: string
+  /** Почему так: «Инциденты: время свободно — принять», «пересекается с …» */
+  note: string
+  selected: boolean
+  done: boolean
+  error?: string | null
+}
+export interface ReplyCard { answer: string; title: string; message: string; items: ReplyItem[]; committed: boolean }
 export type AssistantMessage = { id: number; role: 'user' | 'assistant'; text: string } & (
   { kind: 'text'; payload: object } |
   { kind: 'draft'; payload: AssistantDraft } |
   { kind: 'audit'; payload: WeekStats } |
-  { kind: 'invite'; payload: { invite_id: number } }
+  { kind: 'invite'; payload: { invite_id: number } } |
+  { kind: 'respond'; payload: ReplyCard }
 )
 export interface AssistantFeed {
   briefing: { text: string; date_label: string; meetings: number; conflicts: number; free_window: (Slot & { label: string }) | null }
@@ -338,6 +362,9 @@ export const api = {
   /** mentions — люди, выбранные через «/Фамилия»: ассистент берёт их точные адреса и проверяет занятость */
   assistantChat: (text: string, mentions: { email: string; name: string; label: string }[] = []) =>
     req<{ user: AssistantMessage; reply: AssistantMessage }>('POST', '/api/assistant/chat', { text, mentions }),
+  /** Отправить ответы из карточки; message — общий комментарий вместо текстов категорий (null — оставить их) */
+  assistantRespond: (message_id: number, items: { index: number; choice: ReplyChoice }[], message: string | null) =>
+    req<{ message: AssistantMessage }>('POST', '/api/assistant/respond', { message_id, items, message }),
   assistantCommit: (message_id: number, slot_index: number) =>
     req<{ message: AssistantMessage; event?: CalEvent }>('POST', '/api/assistant/commit', { message_id, slot_index }),
   assistantClear: () => req<AssistantFeed>('DELETE', '/api/assistant/chat'),

@@ -5,6 +5,7 @@ import re
 from datetime import datetime, time as dtime, timedelta
 from typing import Dict, List, Optional, Tuple
 
+from . import replies
 from .llm import LLMError, SessionGone, transcript
 from .slots import is_busy, local_tz, parse_iso
 
@@ -42,6 +43,13 @@ def _turn(m: dict) -> Optional[dict]:
         text += " [черновик «{}», {} мин; варианты: {}; участники: {}; {}]".format(
             p.get("subject") or "", p.get("duration") or "", when or "нет", who or "только я",
             "добавлено в календарь" if p.get("committed") else "ещё не подтверждён")
+    if m.get("kind") == "respond":
+        p = m.get("payload") or {}
+        text += " [ответы на встречи: {}]".format("; ".join(
+            "«{}» {} — {}{}".format(it.get("subject"), parse_iso(it["start"]).astimezone(local_tz()).strftime("%d.%m %H:%M"),
+                                    it.get("choice"), ", отправлено" if it.get("done") else
+                                    (", ошибка: " + it["error"]) if it.get("error") else "")
+            for it in p.get("items") or [] if it.get("selected")) or "ничего не отмечено")
     if not text:
         return None
     return {"role": "user" if m.get("role") == "user" else "assistant", "content": text}
@@ -623,6 +631,13 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
     tz = local_tz()
     now = datetime.now(tz)
 
+    # 0. Ответ на встречи: «отклони синк завтра», «отклони всё необязательное» -> карточка с подтверждением
+    if replies.wants(clean):
+        context = transcript(day_history(worker, now, user_msg["id"])[-6:])
+        head, card = replies.build_card(worker, clean, mentions, now, context)
+        bot_msg = worker.db.add_chat_message("assistant", "respond" if card else "text", head, card)
+        return {"user": user_msg, "reply": bot_msg}
+
     # 1. Создание встречи / фокус-блока -> карточка черновика (Preview-Before-Commit)
     if SCHEDULE_RE.search(clean) or (mentions and re.search(r"встреч|созвон|окн|время", _norm(clean))):
         context = transcript(day_history(worker, now, user_msg["id"])[-6:])
@@ -676,6 +691,8 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
             "• Назначать встречи и подбирать общие окна + переговорную: «Поставь завтра 45 минут с Петровой после обеда обсудить релиз»\n"
             "• Бронировать личное время: «Забронируй фокус-время завтра на 1.5 часа»\n"
             "• Делать саммари входящих приглашений и разбирать конфликты прямо в ленте\n"
+            "• Отвечать на встречи — с подтверждением: «Отклони завтрашний синк с /Петровой», «Отклони всё необязательное», "
+            "«Отклони, что пересекается, и предложи другое время», «Ответь на приглашения по правилам категорий»\n"
             "• Отвечать на вопросы по расписанию: «Свободные окна завтра», «С кем встречи на этой неделе?», «Аудит нагрузки недели»."
         )
         bot_msg = worker.db.add_chat_message("assistant", "text", txt)
@@ -790,3 +807,15 @@ def commit_draft(worker, message_id: int, slot_index: int = 0) -> dict:
         p.update(committed=True, selected_slot=slot_index, event_id=ev.get("id"), committed_slot=slot)
         updated = worker.db.update_chat_message(message_id, p)
         return {"message": updated, "event": ev}
+
+
+def commit_replies(worker, message_id: int, choices: List[dict], message: Optional[str] = None) -> dict:
+    """«Отправить ответы» в карточке: ответы на отмеченные встречи уходят организаторам."""
+    with worker.assistant_lock:
+        msg = worker.db.chat_message(message_id)
+        if not msg or msg["kind"] != "respond":
+            raise KeyError(message_id)
+        if msg["payload"].get("committed"):
+            return {"message": msg}
+        payload = replies.commit(worker, dict(msg["payload"]), choices, message)
+        return {"message": worker.db.update_chat_message(message_id, payload)}

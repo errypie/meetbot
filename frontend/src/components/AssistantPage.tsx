@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, isBank, type Answer, type AssistantFeed, type AssistantMessage, type CalEvent, type Health, type Invite, type Me, type Slot, type WeekStats } from '../api'
+import { api, isBank, type Answer, type ReplyChoice, type AssistantFeed, type AssistantMessage, type CalEvent, type Health, type Invite, type Me, type Slot, type WeekStats } from '../api'
 import { hhmm, longDay, shortDay } from '../time'
 import { Composer, type Mention } from './Composer'
 import { InviteCard } from './Invites'
+import { ReplyCard } from './ReplyCard'
 import { JoinLink } from './JoinLink'
 import { Dots, Loading, Skeleton } from './Loader'
 import { Avatar, MeCard } from './People'
@@ -15,6 +16,7 @@ const prompts = [
   ['Свободные окна', 'Свободные окна завтра'],
   ['Фокус-время', 'Забронируй фокус-время завтра на 1 час'],
   ['Аудит недели', 'Аудит нагрузки недели'],
+  ['Разобрать приглашения', 'Ответь на приглашения по правилам категорий'],
 ]
 const ANSWER_TEXT = { accept: 'принято', tentative: 'под вопросом', decline: 'отклонено' }
 const DONE_TEXT = { accept: 'Принято', tentative: 'Под вопросом', decline: 'Отклонено' }
@@ -198,6 +200,17 @@ export function AssistantPage(p: Props) {
       d.committed_slot ? dateTime(d.committed_slot) : undefined)
     p.onChanged()
   })
+  const reply = (id: number, items: { index: number; choice: ReplyChoice }[], comment: string | null) => void perform('reply', async () => {
+    const result = await api.assistantRespond(id, items, comment)
+    setFeed(current => current && { ...current, messages: current.messages.map(m => m.id === id ? result.message : m) })
+    if (result.message.kind === 'respond') {
+      const all = result.message.payload.items
+      const sent = items.filter(x => all[x.index]?.done).length, failed = items.length - sent
+      if (sent) p.onReport(sent > 1 ? `Отправлено ответов: ${sent}` : `Ответ отправлен: «${all[items[0].index].subject}»`,
+        failed ? `не удалось: ${failed}` : undefined)
+    }
+    p.onChanged()
+  })
   const editDraft = (m: Extract<AssistantMessage, { kind: 'draft' }>, slot: number) => {
     const d = m.payload, s = d.slots[slot]
     p.onPlan({
@@ -216,6 +229,7 @@ export function AssistantPage(p: Props) {
     return { inv: { ...fromFeed, ...fresh } as Invite, summary: fromFeed?.summary }
   }
   const openInvites = p.invites.filter(i => i.status !== 'done' && i.kind === 'request')
+  const answeredIds = new Set(p.invites.filter(i => i.status === 'done').map(i => i.id))
   const inviteCard = (id: number) => {
     const found = inviteOf(id)
     if (!found) return null
@@ -347,6 +361,8 @@ export function AssistantPage(p: Props) {
                       {message.kind === 'draft' && <DraftCard message={message} busy={pending === 'commit'} onCommit={commit}
                         onEdit={slot => editDraft(message, slot)} onOpen={id => p.onOpenEvent(id)} />}
                       {message.kind === 'audit' && <Audit stats={message.payload} />}
+                      {message.kind === 'respond' && <ReplyCard message={message} answered={answeredIds} busy={pending === 'reply'} onCommit={reply}
+                        onOpen={id => p.onOpenEvent(id)} />}
                     </>}
                   </div>
                 </div>

@@ -438,6 +438,22 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "message_id — число", "invalid_request")
         self._json(assistant_mod.commit_draft(self.worker, mid, idx))
 
+    @route("POST", "/api/assistant/respond")
+    def assistant_respond(self):
+        """Подтверждение карточки «Ответить на встречи»: items — [{index, choice}], message — общий комментарий."""
+        b = self.body()
+        try:
+            mid = int(b["message_id"])
+        except (KeyError, TypeError, ValueError):
+            raise ApiError(400, "message_id — число", "invalid_request")
+        items = b.get("items")
+        if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+            raise ApiError(400, "items — список {index, choice}", "invalid_request")
+        message = b.get("message")
+        if message is not None and (not isinstance(message, str) or len(message) > 4000):
+            raise ApiError(400, "message — строка до 4000 символов", "invalid_request")
+        self._json(assistant_mod.commit_replies(self.worker, mid, items, message))
+
     @route("DELETE", "/api/assistant/chat")
     def assistant_clear(self):
         with self.worker.assistant_lock:

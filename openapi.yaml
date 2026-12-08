@@ -589,6 +589,39 @@ paths:
       responses:
         "200": {description: Обновлённая лента ассистента}
 
+  /api/assistant/respond:
+    post:
+      summary: Отправить ответы из карточки «Ответить на встречи»
+      description: |
+        Карточку (сообщение kind=respond) ассистент присылает на «отклони …», «прими …», «отклони всё необязательное»,
+        «отклони, что пересекается», «ответь на приглашения по правилам категорий». В ней встречи с предложенным
+        ответом (choice) и причиной (note). Ответы уходят только этим запросом. message — общий комментарий
+        вместо текстов из команды и категорий (null — оставить их; "" — без комментария).
+        Отправленные помечаются done и второй раз не уходят; ошибка у одной встречи — в её error.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message_id, items]
+              properties:
+                message_id: {type: integer}
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [index]
+                    properties:
+                      index: {type: integer, description: номер встречи в payload.items}
+                      choice: {type: string, enum: [decline, decline_silent, propose, tentative, accept, accept_silent]}
+                message: {type: string, nullable: true, maxLength: 4000}
+      responses:
+        "200": {description: "{message} — карточка с отметками done/error"}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+
   /api/assistant/commit:
     post:
       summary: Создать встречу из черновика
