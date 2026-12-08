@@ -38,6 +38,7 @@ class ExchangeCalendar:
 
         from .kerberos import KerberosProtocol
 
+        _patch_ews_timezones()
         server, email = (server or "").strip(), (email or "").strip()
         if not email or not SERVER_RE.fullmatch(server):
             raise CalendarError("Укажите DNS-имя сервера без схемы и адрес ящика Exchange")
@@ -519,6 +520,61 @@ def _inline_images(item) -> Dict[str, str]:
 
 
 _PHOTO_SERVICE = None
+_TZ_PATCHED = False
+_UTC_OFFSET_RE = re.compile(r"(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?", re.I)
+
+
+def _patch_ews_timezones() -> None:
+    """Учит exchangelib понимать нестандартные ID часовых поясов вроде 'UTC+3', 'UTC+03:00', 'GMT+5'."""
+    global _TZ_PATCHED
+    if _TZ_PATCHED:
+        return
+    from exchangelib import EWSTimeZone
+    from exchangelib.errors import UnknownTimeZone
+    from exchangelib.winzone import MS_TIMEZONE_TO_IANA_MAP
+
+    aliases = {
+        "UTC+3": "Europe/Moscow", "UTC+03": "Europe/Moscow", "UTC+3:00": "Europe/Moscow",
+        "UTC+03:00": "Europe/Moscow", "GMT+3": "Europe/Moscow", "GMT+03:00": "Europe/Moscow",
+        "MSK": "Europe/Moscow", "МСК": "Europe/Moscow",
+    }
+    for h in range(-12, 15):
+        if h == 0:
+            iana = "UTC"
+            for k in ("UTC+0", "UTC-0", "UTC+00:00", "GMT+0", "GMT+00:00"):
+                aliases.setdefault(k, iana)
+        else:
+            sign = "+" if h > 0 else "-"
+            ah = abs(h)
+            # В POSIX Etc/GMT знак инвертирован: UTC+3 == Etc/GMT-3
+            iana = "Europe/Moscow" if h == 3 else "Etc/GMT{}{}".format("-" if h > 0 else "+", ah)
+            for k in (f"UTC{sign}{ah}", f"UTC{sign}{ah:02d}", f"UTC{sign}{ah}:00", f"UTC{sign}{ah:02d}:00",
+                      f"GMT{sign}{ah}", f"GMT{sign}{ah:02d}", f"GMT{sign}{ah}:00", f"GMT{sign}{ah:02d}:00"):
+                aliases.setdefault(k, iana)
+    MS_TIMEZONE_TO_IANA_MAP.update(aliases)
+    EWSTimeZone.MS_TO_IANA_MAP.update(aliases)
+
+    orig_from_ms_id = EWSTimeZone.from_ms_id.__func__
+
+    @classmethod
+    def _safe_from_ms_id(cls, ms_id):
+        try:
+            return orig_from_ms_id(cls, ms_id)
+        except (UnknownTimeZone, ValueError, KeyError):
+            m = _UTC_OFFSET_RE.search(str(ms_id or ""))
+            if m:
+                sign, h_str, min_str = m.group(1), m.group(2), m.group(3)
+                h = int(h_str)
+                if (not min_str or int(min_str) == 0) and 0 <= h <= 14:
+                    if h == 0:
+                        return cls("UTC")
+                    if sign == "+" and h == 3:
+                        return cls("Europe/Moscow")
+                    return cls("Etc/GMT{}{}".format("-" if sign == "+" else "+", h))
+            return cls("UTC")
+
+    EWSTimeZone.from_ms_id = _safe_from_ms_id
+    _TZ_PATCHED = True
 
 
 def _photo_service():

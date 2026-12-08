@@ -713,3 +713,12 @@ class LoginTest(unittest.TestCase):
             self.assertTrue(is_login(name, "ivanov.ii@sigma.example.ru"), name)
         for name in ("Иванов Иван Иванович", "Ivanov, Ivan", "Петрова"):
             self.assertFalse(is_login(name, "ivanov.ii@sigma.example.ru"), name)
+
+    def test_ews_timezone_patch(self):
+        from exchangelib import EWSTimeZone
+        from meetbot.exchange import _patch_ews_timezones
+        _patch_ews_timezones()
+        self.assertEqual(str(EWSTimeZone.from_ms_id("UTC+3")), "Europe/Moscow")
+        self.assertEqual(str(EWSTimeZone.from_ms_id("UTC+05:00")), "Etc/GMT-5")
+        self.assertEqual(str(EWSTimeZone.from_ms_id("(UTC+03:00) Moscow")), "Europe/Moscow")
+        self.assertEqual(str(EWSTimeZone.from_ms_id("tzone://Microsoft/Custom")), "UTC")
