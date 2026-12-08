@@ -36,14 +36,6 @@
   --hour: 52px;
   font-size: 12.5px;
 }
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --primary: #4da3ff; --primary-c: #2b86ff; --primary-fixed: #193052; --on-pf: #dce9ff; --on-pfv: #8fc2ff;
-  --surface: #141519; --lowest: #1b1c22; --low: #23252d; --cont: #2b2e38; --high: #323642; --highest: #3d4250;
-  --on: #eef0f6; --on-var: #b3b9c9; --outline: #868d9f; --ov: #454b5c; --line: rgba(120, 130, 155, .28);
-  --error: #ff6b6b; --err-c: #4b1d22; --on-err-c: #ffb4ab;
-  --green: #34c759; --green-c: #173a23; --on-green: #8ef0a5; --amber: #ffb74d; --amber-c: #432d10;
-}
 * { box-sizing: border-box; margin: 0; padding: 0 }
 html, body, #root { height: 100% }
 button, input, select { font: inherit; color: inherit }
@@ -550,41 +542,8 @@ input[type="checkbox"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba
 .ev b { display: flex; align-items: center; gap: 4px }
 .ev b .ico { flex: none; opacity: .75 }
 
-/* 5. Тёмная тема: правка светлых полупрозрачных фонов */
-:root[data-theme="dark"] header.top { background: rgba(27, 28, 34, .9) }
-:root[data-theme="dark"] aside.side { background: rgba(35, 37, 45, .9) }
-:root[data-theme="dark"] aside.insp { background: rgba(35, 37, 45, .65) }
-:root[data-theme="dark"] .summary { background: #192438; border-bottom-color: rgba(77, 163, 255, .2) }
-:root[data-theme="dark"] .summary.error { background: #3a191e }
-:root[data-theme="dark"] .reminder-bar { background: #362812; color: #ffdda1; border-bottom-color: rgba(255, 183, 77, .25) }
-:root[data-theme="dark"] .card,
-:root[data-theme="dark"] .panel,
-:root[data-theme="dark"] .picker-list,
-:root[data-theme="dark"] .search-results,
-:root[data-theme="dark"] .chip-p,
-:root[data-theme="dark"] .field input,
-:root[data-theme="dark"] .field select,
-:root[data-theme="dark"] .field textarea,
-:root[data-theme="dark"] .p-foot textarea,
-:root[data-theme="dark"] .reply textarea,
-:root[data-theme="dark"] .picker input,
-:root[data-theme="dark"] .cat-name { background: var(--lowest); color: var(--on) }
-:root[data-theme="dark"] .p-foot { background: rgba(27, 28, 34, .95) }
-:root[data-theme="dark"] .ev { background: rgba(43, 134, 255, .22); color: #dce9ff }
-:root[data-theme="dark"] .ev small { color: #a7c7f9 }
-:root[data-theme="dark"] .ev.pending { background: rgba(43, 24, 28, .92) }
-:root[data-theme="dark"] .ev.colleague { background: color-mix(in srgb, var(--oc) 24%, #1b1c22); color: var(--on) }
-:root[data-theme="dark"] .ev.colleague small, :root[data-theme="dark"] .ev.colleague .who-cal { color: color-mix(in srgb, var(--oc) 55%, #fff) }
-:root[data-theme="dark"] .ev.bank { background: repeating-linear-gradient(-45deg, rgba(255, 255, 255, .04) 0 4px, rgba(50, 54, 66, .65) 4px 8px); color: var(--on) }
-:root[data-theme="dark"] .ev.suggest { background: rgba(52, 199, 89, .16) }
-:root[data-theme="dark"] .month .m-ev { background: rgba(43, 134, 255, .24); color: #dce9ff }
-:root[data-theme="dark"] .ava-stack .avatar { box-shadow: 0 0 0 2px var(--lowest) }
-:root[data-theme="dark"] .grid-loading { background: rgba(20, 21, 25, .6) }
-:root[data-theme="dark"] .grid-loading .loader { background: var(--low) }
-
 /* 6. Мягкое затемнение внерабочих часов в 24-часовой сетке (остаётся полностью кликабельным) */
 .col .off-band { position: absolute; left: 0; right: 0; background: rgba(113, 119, 134, .06); pointer-events: none }
-:root[data-theme="dark"] .col .off-band { background: rgba(0, 0, 0, .24) }
 
 /* 7. Перетаскиваемые разделители колонок (splitters) и жёсткая фиксация карточек приглашений без горизонтального скролла */
 header.top { height: auto; min-height: 56px; padding: 8px 14px; flex-wrap: wrap; gap: 8px 12px }

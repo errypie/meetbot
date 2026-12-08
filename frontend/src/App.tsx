@@ -10,7 +10,7 @@ import { Sidebar, type Colleague } from './components/Sidebar'
 import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
 import { JoinLink } from './components/JoinLink'
-import { BellIco, Gear, MoonIco, SearchIco, Spark, SunIco } from './components/icons'
+import { BellIco, Gear, SearchIco, Spark } from './components/icons'
 import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, startOfDay, startOfWeek } from './time'
 
 type View = 'day' | 'workweek' | 'week' | 'month'
@@ -45,7 +45,6 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [catsOpen, setCatsOpen] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => load('meetbot.theme', 'light'))
   const [density, setDensity] = useState<'normal' | 'compact'>(() => load('meetbot.density', 'normal'))
   const [sideW, setSideW] = useState<number>(() => load('meetbot.sideW', 236))
   const [inspW, setInspW] = useState<number>(() => load('meetbot.inspW', 348))
@@ -73,9 +72,9 @@ export default function App() {
   }, [resizing])
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    localStorage.setItem('meetbot.theme', JSON.stringify(theme))
-  }, [theme])
+    delete document.documentElement.dataset.theme
+    localStorage.removeItem('meetbot.theme')
+  }, [])
   useEffect(() => {
     document.documentElement.dataset.density = density
     localStorage.setItem('meetbot.density', JSON.stringify(density))
@@ -409,9 +408,6 @@ export default function App() {
             </span>
           </div>
           <button className="btn" style={{ height: 32 }} title="Категории встреч и авто-ответы" onClick={() => { show('categories'); setCatsOpen(true) }}>Категории</button>
-          <button className="gear" title={theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'} onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')}>
-            {theme === 'dark' ? <SunIco /> : <MoonIco />}
-          </button>
           <button className="gear" title="Настройки" onClick={() => { show('settings'); setSettingsOpen(true) }}><Gear /></button>
         </div>
       </header>
@@ -498,7 +494,7 @@ export default function App() {
         onPropose={propose}
         onReschedule={reschedule}
         onChanged={m => { if (m) toast(m); loadEvents(); loadInvites() }} />}
-      {settingsOpen && <SettingsSheet health={health} theme={theme} density={density} onTheme={setTheme} onDensity={setDensity}
+      {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
         onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}
         onCategories={() => { show('categories'); setCatsOpen(true) }}
         onSaved={s => { setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}

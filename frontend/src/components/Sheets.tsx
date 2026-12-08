@@ -4,11 +4,9 @@ import { WD_SHORT } from '../time'
 import { Panel } from './Panel'
 import { Loading, Skeleton } from './Loader'
 
-export function SettingsSheet({ health, theme, density, onTheme, onDensity, onClose, onSaved, onError, toast, onCategories }: {
+export function SettingsSheet({ health, density, onDensity, onClose, onSaved, onError, toast, onCategories }: {
   health: Health | null
-  theme: 'light' | 'dark'
   density: 'normal' | 'compact'
-  onTheme: (t: 'light' | 'dark') => void
   onDensity: (d: 'normal' | 'compact') => void
   onClose: () => void; onSaved: (s: Settings) => void; onError: (e: unknown) => void; toast: (t: string) => void
   onCategories: () => void
@@ -56,18 +54,10 @@ export function SettingsSheet({ health, theme, density, onTheme, onDensity, onCl
     <Panel title="Настройки" onClose={onClose} foot={foot} storeKey="meetbot.setMax">
       <section>
         <h4>Внешний вид</h4>
-        <div className="settings-grid">
-          <div className="field"><label>Тема</label>
-            <div className="seg wide">
-              <button className={theme === 'light' ? 'on' : ''} onClick={() => onTheme('light')}>Светлая</button>
-              <button className={theme === 'dark' ? 'on' : ''} onClick={() => onTheme('dark')}>Тёмная</button>
-            </div>
-          </div>
-          <div className="field"><label>Плотность интерфейса</label>
-            <div className="seg wide">
-              <button className={density === 'normal' ? 'on' : ''} onClick={() => onDensity('normal')}>Стандартная</button>
-              <button className={density === 'compact' ? 'on' : ''} onClick={() => onDensity('compact')}>Компактная</button>
-            </div>
+        <div className="field"><label>Плотность интерфейса</label>
+          <div className="seg wide">
+            <button className={density === 'normal' ? 'on' : ''} onClick={() => onDensity('normal')}>Стандартная</button>
+            <button className={density === 'compact' ? 'on' : ''} onClick={() => onDensity('compact')}>Компактная</button>
           </div>
         </div>
       </section>

@@ -42,6 +42,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   const [d, setD] = useState<EventDetail>()
   const [busy, setBusy] = useState(false)
   const [comment, setComment] = useState('')
+  const [showComment, setShowComment] = useState(false)
   const [scope, setScope] = useState<'occurrence' | 'series'>('occurrence')
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -61,7 +62,7 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   const [edCats, setEdCats] = useState('')
 
   useEffect(() => {
-    setD(undefined); setEditing(false); setDeleting(false); setScope('occurrence')
+    setD(undefined); setEditing(false); setDeleting(false); setShowComment(false); setScope('occurrence')
     api.event(eventId).then(x => { setD(x); if (solo) document.title = `${x.subject || '(без темы)'} — meetbot` }).catch(onError)
   }, [eventId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setComment(invite?.decision?.message ?? '') }, [invite?.id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -165,9 +166,15 @@ export function EventPanel({ eventId, preview, invite, owner, solo, onClose, onR
   ) : canAnswer ? (
     <>
       {scopeSwitch}
-      <textarea rows={2} placeholder={`Комментарий для ${ev.organizer_name || ev.organizer || 'организатора'} (необязательно)`}
-        value={comment} onChange={x => setComment(x.target.value)} />
+      {showComment && (
+        <textarea autoFocus rows={2} placeholder={`Комментарий для ${ev.organizer_name || ev.organizer || 'организатора'}`}
+          value={comment} onChange={x => setComment(x.target.value)} />
+      )}
       <div className="row wrap">
+        <button className="btn ghost" style={{ marginRight: 'auto', paddingLeft: 6, paddingRight: 6 }}
+          onClick={() => setShowComment(v => !v)}>
+          {showComment ? 'Скрыть комментарий' : comment.trim() ? 'Изменить ответ…' : 'Написать ответ…'}
+        </button>
         <button className={`btn${dec?.answer === 'accept' ? ' primary' : ''}`} disabled={busy} onClick={() => answer('accept', false)}
           title="Встреча останется принятой в вашем календаре, организатор письма не получит">Принять без ответа</button>
         <button className={`btn${dec?.answer === 'tentative' && !dec.proposed ? ' primary' : ''}`} disabled={busy} onClick={() => answer('tentative', true)}>Под вопросом</button>
