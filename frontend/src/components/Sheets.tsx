@@ -100,6 +100,15 @@ export function SettingsSheet({ health, onClose, onSaved, onError, toast }: {
       <section>
         <h4>Рабочее время</h4>
         <div className="settings-grid">
+          <div className="field full"><label>Откуда брать</label>
+            <select value={s.work_hours_source} onChange={e => set('work_hours_source', e.target.value as Settings['work_hours_source'])}>
+              <option value="outlook">Из Outlook — моё и каждого участника</option>
+              <option value="settings">Только эти часы</option>
+            </select>
+            <div className="help">{s.work_hours_source === 'outlook'
+              ? 'Часы ниже — запасные: для меня, если в Outlook рабочее время не задано'
+              : 'Окна ищутся в этих часах для всех участников'}</div>
+          </div>
           {field('Начало дня', 'work_start', undefined, 'time')}
           {field('Конец дня', 'work_end', undefined, 'time')}
           <div className="field full"><label>Рабочие дни</label>

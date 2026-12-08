@@ -23,6 +23,7 @@ from .worker import Worker, hint_for
 
 MAX_BODY = 1024 * 1024
 LOCAL_ORIGIN_RE = re.compile(r"^http://(localhost|127\.0\.0\.1|\[::1\]):\d{1,5}$")
+WORK_HOURS_SOURCES = ("outlook", "settings")
 TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 
@@ -188,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         if any(values.get(k, old[k]) != old[k] for k in ("ews_server", "ews_email", "ca_bundle")):
             self.worker.reset_source()
         self.worker._llm_cache = (0.0, None)
+        self.worker._my_hours = (0.0, None)
         self._json(public_settings(self.worker.db.settings()))
 
     @route("POST", "/api/settings/test")
@@ -197,7 +199,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", "/api/me")
     def me(self):
-        self._json({"email": self.worker._call(lambda src: src.me()), "fake": self.worker.fake})
+        self._json({"email": self.worker._call(lambda src: src.me()), "fake": self.worker.fake,
+                    "working_hours": self.worker.my_hours()})
 
     # --- свой календарь ----------------------------------------------------------
     @route("GET", "/api/events")
@@ -357,6 +360,8 @@ def clean_settings(body: dict, old: dict) -> dict:
             raise ApiError(400, "{} — время ЧЧ:ММ".format(key), "invalid_settings")
     if merged["work_start"] >= merged["work_end"]:
         raise ApiError(400, "Рабочий день должен заканчиваться позже, чем начинается", "invalid_settings")
+    if merged["work_hours_source"] not in WORK_HOURS_SOURCES:
+        raise ApiError(400, "work_hours_source — outlook или settings", "invalid_settings")
     if merged["llm_backend"] not in BACKENDS:
         raise ApiError(400, "llm_backend — proxy или serve", "invalid_settings")
     for key in ("llm_proxy_url", "llm_serve_url"):

@@ -29,6 +29,18 @@ export interface EventDetail extends CalEvent {
   series_id: string | null
 }
 
+export interface WorkingHours {
+  days: number[]
+  start: string
+  end: string
+  periods: { days: number[]; start: string; end: string }[]
+  utc_offset: number
+  source?: 'outlook' | 'settings'
+  outlook_missing?: boolean
+}
+
+export interface PersonBusy { blocks?: BusyBlock[]; error?: string; working_hours?: WorkingHours | null; work?: Slot[] }
+
 export interface Conflict { id: string | null; subject: string; start: string; end: string }
 export interface Slot { start: string; end: string }
 export interface BusyBlock { start: string; end: string; busy_type: string; subject?: string; location?: string }
@@ -123,6 +135,7 @@ export interface Settings {
   work_start: string
   work_end: string
   work_days: number[]
+  work_hours_source: 'outlook' | 'settings'
   free_slots_count: number
   slot_search_days: number
   llm_backend: 'proxy' | 'serve'
@@ -139,7 +152,7 @@ export interface RoomList { email: string; name: string; rooms: { email: string;
 
 export interface SlotsResult {
   slots: Slot[]
-  attendees: { email: string; ok: boolean; error: string | null; busy_count: number }[]
+  attendees: { email: string; ok: boolean; error: string | null; busy_count: number; working_hours?: WorkingHours | null }[]
 }
 
 export class ApiError extends Error {
@@ -180,7 +193,7 @@ const q = (params: Record<string, string | undefined>) => {
 
 export const api = {
   health: () => req<Health>('GET', '/api/health'),
-  me: () => req<{ email: string; fake: boolean }>('GET', '/api/me'),
+  me: () => req<{ email: string; fake: boolean; working_hours?: WorkingHours }>('GET', '/api/me'),
   settings: () => req<Settings>('GET', '/api/settings'),
   saveSettings: (s: Partial<Settings>) => req<Settings>('PUT', '/api/settings', s),
   testExchange: () => req<{ ok: boolean; message: string }>('POST', '/api/settings/test'),
@@ -198,7 +211,7 @@ export const api = {
   createMeeting: (m: NewMeeting) => req<CalEvent>('POST', '/api/meetings', m),
   poll: () => req<{ added: number; error: string | null }>('POST', '/api/poll'),
   freebusy: (emails: string[], start: Date, end: Date) =>
-    req<{ start: string; end: string; people: Record<string, { blocks?: BusyBlock[]; error?: string }> }>(
+    req<{ start: string; end: string; people: Record<string, PersonBusy> }>(
       'GET', `/api/freebusy${q({ emails: emails.join(','), start: start.toISOString(), end: end.toISOString() })}`),
   slots: (p: { attendees: string[]; duration: number; from?: string; days?: number; count?: number }) =>
     req<SlotsResult>('POST', '/api/slots', p),

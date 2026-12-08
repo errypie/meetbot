@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 
+from . import workhours
 from .db import Database, now_iso
 from .exchange import CalendarError
 from .llm import LLMClient
@@ -15,10 +16,12 @@ from .slots import busy_blocks, conflicts, find_free_slots, parse_iso
 OVERLAP = timedelta(minutes=5)   # перекрытие ловит приглашения с поздней доставкой
 BATCH = 500
 LLM_CHECK_TTL = 5
+MY_HOURS_TTL = 600
 MAX_PEOPLE = 30
 MAX_RANGE_DAYS = 62
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 ANSWERS = ("accept", "tentative", "decline")
+ALL_DAYS = (0, 1, 2, 3, 4, 5, 6)
 
 HINTS = {
     "exchange": [
@@ -64,6 +67,7 @@ class Worker:
         self._source_lock = threading.Lock()
         self._wake = threading.Event()
         self._llm_cache = (0.0, None)
+        self._my_hours = (0.0, None)
         self.started_at = time.time()
         self.status: Dict[str, Optional[str]] = {"last_poll": None, "last_error": None, "last_ok": None}
 
@@ -191,12 +195,47 @@ class Worker:
         return inv
 
     def _slots(self, busy: List[dict], start: datetime, duration: timedelta, s: dict) -> List[dict]:
+        """Мои свободные окна для переноса приглашения: моё рабочее время из Outlook или из настроек."""
         from .slots import is_busy, local_tz
         day_start = datetime.combine(start.astimezone(local_tz()).date(), datetime.min.time(), local_tz())
+        begin = max(datetime.now(timezone.utc), day_start)
+        days = int(s["slot_search_days"])
         blocks = [b for b in busy if is_busy(b)]
-        return find_free_slots(blocks, max(datetime.now(timezone.utc), day_start), duration, s["work_start"],
-                               s["work_end"], int(s["free_slots_count"]), int(s["slot_search_days"]),
-                               s["work_days"])
+        mine = self._my_work_hours(s)
+        if mine:
+            blocks += workhours.off_blocks(mine, begin, begin + timedelta(days=days + 1))
+            return find_free_slots(blocks, begin, duration, "00:00", "23:59", int(s["free_slots_count"]), days,
+                                   ALL_DAYS)
+        return find_free_slots(blocks, begin, duration, s["work_start"], s["work_end"],
+                               int(s["free_slots_count"]), days, s["work_days"])
+
+    # --- рабочее время ------------------------------------------------------------
+    def _my_work_hours(self, s: dict) -> Optional[dict]:
+        """Моё рабочее время из Outlook (кэш на 10 минут) или None — тогда действуют часы из настроек."""
+        if s["work_hours_source"] != "outlook":
+            return None
+        at, cached = self._my_hours
+        if at and time.time() - at < MY_HOURS_TTL:
+            return cached
+        try:
+            me = self._call(lambda src: src.me())
+            now = datetime.now(timezone.utc)
+            info = self._call(lambda src: src.free_busy([me], now, now + timedelta(days=1))).get(me) or {}
+            cached = info.get("working_hours")
+        except CalendarError:
+            cached = None
+        self._my_hours = (time.time(), cached)
+        return cached
+
+    def my_hours(self) -> dict:
+        """Моё рабочее время для интерфейса: откуда взято, дни и часы в моём поясе."""
+        s = self.db.settings()
+        mine = self._my_work_hours(s)
+        if mine:
+            return dict(workhours.summary(mine), source="outlook")
+        offset = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
+        return dict(workhours.summary(workhours.from_settings(s, offset)), source="settings",
+                    outlook_missing=s["work_hours_source"] == "outlook")
 
     def respond(self, iid: int, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
                 proposed_end: Optional[datetime] = None) -> dict:
@@ -255,7 +294,14 @@ class Worker:
     def free_busy(self, emails: Sequence[str], start: datetime, end: datetime) -> Dict[str, dict]:
         _check_range(start, end)
         emails = _emails(emails)
-        return self._call(lambda src: src.free_busy(emails, start, end))
+        out = self._call(lambda src: src.free_busy(emails, start, end))
+        for info in out.values():
+            wh = info.get("working_hours")
+            if wh:
+                info["work"] = [{"start": a.isoformat(timespec="seconds"), "end": b.isoformat(timespec="seconds")}
+                                for a, b in workhours.intervals(wh, start, end)]
+                info["working_hours"] = workhours.summary(wh)
+        return out
 
     def shared(self, email: str, start: datetime, end: datetime) -> dict:
         _check_range(start, end)
@@ -282,12 +328,24 @@ class Worker:
         if not people:
             raise ValueError("Нужен хотя бы один участник")
         start_from = max(start_from or datetime.now(timezone.utc), datetime.now(timezone.utc))
-        fb = self._call(lambda src: src.free_busy(people, start_from, start_from + timedelta(days=days + 1)))
+        until = start_from + timedelta(days=days + 1)
+        fb = self._call(lambda src: src.free_busy(people, start_from, until))
         ok = {e: i for e, i in fb.items() if "error" not in i}
-        slots = find_free_slots(busy_blocks(ok), start_from, timedelta(minutes=duration_min), s["work_start"],
-                                s["work_end"], count or int(s["free_slots_count"]), days, s["work_days"])
+        blocks = busy_blocks(ok)
+        window = (s["work_start"], s["work_end"], s["work_days"])
+        if s["work_hours_source"] == "outlook":
+            # окно должно попасть в рабочее время каждого, у кого оно задано в Outlook
+            for info in ok.values():
+                if info.get("working_hours"):
+                    blocks += workhours.off_blocks(info["working_hours"], start_from, until)
+            me = self._call(lambda src: src.me()).lower()
+            if include_me and any(e.lower() == me and i.get("working_hours") for e, i in ok.items()):
+                window = ("00:00", "23:59", ALL_DAYS)  # мои часы уже в блоках, настройки не нужны
+        slots = find_free_slots(blocks, start_from, timedelta(minutes=duration_min), window[0], window[1],
+                                count or int(s["free_slots_count"]), days, window[2])
         return {"slots": slots, "attendees": [
-            {"email": e, "ok": "error" not in i, "error": i.get("error"), "busy_count": len(i.get("blocks") or [])}
+            {"email": e, "ok": "error" not in i, "error": i.get("error"), "busy_count": len(i.get("blocks") or []),
+             "working_hours": workhours.summary(i["working_hours"]) if i.get("working_hours") else None}
             for e, i in fb.items()]}
 
     # --- состояние --------------------------------------------------------------

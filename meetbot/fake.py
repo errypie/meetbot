@@ -43,6 +43,15 @@ WEEKLY = [
     (4, "17:00", 45, "Ретроспектива спринта", "Teams", "petrova.av@sigma.example.ru", [0, 1, 2, 3], "Busy",
      ["Спринт"]),
 ]
+# Рабочее время в Outlook: (начало, конец, сдвиг пояса от моего в часах). Волкова из Омеги — на два часа восточнее.
+WORK_HOURS = {
+    ME: ("09:00", "18:00", 0),
+    "petrova.av@sigma.example.ru": ("09:00", "18:00", 0),
+    "sidorov.mk@sigma.example.ru": ("08:00", "17:00", 0),
+    "kuznetsova.eo@sigma.example.ru": ("10:00", "19:00", 0),
+    "smirnov.da@sigma.example.ru": ("09:00", "18:00", 0),
+    "volkova.ns@omega.example.ru": ("09:00", "18:00", 2),
+}
 BANK_EVENTS = [  # общебанковские мероприятия: на них встречи не предлагаем
     (3, "10:00", 120, "Встреча лидеров", "В19 · Актовый зал"),
     (1, "17:00", 60, "Общебанковский вебинар по ИБ", "Онлайн"),
@@ -214,12 +223,13 @@ class FakeCalendar:
         for email in emails:
             email_l = email.lower()
             if email_l == ME:
-                out[email] = {"blocks": [_block(e) for e in mine if e["free_busy"] != "Free"]}
+                out[email] = {"blocks": [_block(e) for e in mine if e["free_busy"] != "Free"],
+                              "working_hours": _work_hours(email_l)}
             elif email_l in NAMES or email_l.startswith("room-"):
                 blocks = [_block(e) for e in mine if email_l in e.get("_people", ())
                           or (e["categories"] == ["Общебанковское"] and not email_l.startswith("room-"))]
                 blocks += self._random_busy(email_l, start, end)
-                out[email] = {"blocks": sorted(blocks, key=lambda b: b["start"])}
+                out[email] = {"blocks": sorted(blocks, key=lambda b: b["start"]), "working_hours": _work_hours(email_l)}
             else:
                 out[email] = {"error": "Адрес не найден в адресной книге"}
         return out
@@ -250,6 +260,16 @@ class FakeCalendar:
     def rooms(self) -> List[dict]:
         return [{"email": "rooms-{}@sigma.example.ru".format(i), "name": name,
                  "rooms": [{"email": e, "name": n} for e, n in rooms]} for i, (name, rooms) in enumerate(ROOMS, 1)]
+
+
+def _work_hours(email: str) -> Optional[dict]:
+    """Как Exchange: дни, часы и пояс человека. У переговорных и Морозова рабочее время не задано."""
+    if email not in WORK_HOURS:
+        return None
+    start, end, shift = WORK_HOURS[email]
+    mine = int(datetime.now(local_tz()).utcoffset().total_seconds() // 60)
+    return {"periods": [{"days": [0, 1, 2, 3, 4], "start": start, "end": end}],
+            "tz": {"bias": -(mine + shift * 60), "standard": None, "daylight": None}}
 
 
 def _block(e: dict) -> dict:

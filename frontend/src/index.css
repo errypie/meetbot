@@ -257,3 +257,5 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .acts .main.danger:hover:not(:disabled) { background: #b00012 }
 .field textarea { min-height: 40px }
 .answered { font-size: 12px; color: var(--on-var) }
+.tl-track .blk.off { background: repeating-linear-gradient(-45deg, rgba(113, 119, 134, .05) 0 4px, rgba(244, 243, 248, .9) 4px 8px); border: 0; color: transparent; top: 0; bottom: 0; border-radius: 0 }
+.tl-name .tz { font-size: 10px; font-weight: 600; color: var(--amber); background: var(--amber-c); border-radius: 4px; padding: 0 4px; flex: none }

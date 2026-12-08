@@ -41,6 +41,7 @@ paths:
                 properties:
                   email: {type: string}
                   fake: {type: boolean, description: тестовый календарь}
+                  working_hours: {$ref: "#/components/schemas/WorkingHours"}
         "502": {$ref: "#/components/responses/Error"}
   /api/settings:
     get:
@@ -285,7 +286,10 @@ paths:
     post:
       tags: [Планирование]
       summary: Общие свободные окна для планируемой встречи
-      description: Учитывает занятость всех участников (и мою), рабочие часы и рабочие дни из настроек.
+      description: |
+        Учитывает занятость всех участников (и мою) и рабочее время. При `work_hours_source=outlook` окно
+        попадает в рабочее время каждого, у кого оно задано в Outlook, с учётом часовых поясов; у кого не задано —
+        без ограничений. Если моё рабочее время из Outlook не получено, мои часы — из настроек.
       requestBody:
         content:
           application/json:
@@ -316,6 +320,7 @@ paths:
                         ok: {type: boolean, description: занятость получена}
                         error: {type: string, nullable: true}
                         busy_count: {type: integer}
+                        working_hours: {allOf: [{$ref: "#/components/schemas/WorkingHours"}], nullable: true}
         "400": {$ref: "#/components/responses/Error"}
   /api/rooms:
     get:
@@ -457,6 +462,29 @@ components:
       properties:
         blocks: {type: array, items: {$ref: "#/components/schemas/BusyBlock"}}
         error: {type: string}
+        working_hours: {$ref: "#/components/schemas/WorkingHours"}
+        work:
+          type: array
+          description: рабочие интервалы человека внутри запрошенного периода (UTC); нет — рабочее время не задано
+          items: {$ref: "#/components/schemas/Slot"}
+    WorkingHours:
+      type: object
+      description: Рабочее время из Outlook человека (или из настроек meetbot — для меня, см. source)
+      properties:
+        days: {type: array, items: {type: integer, minimum: 0, maximum: 6}, description: 0 — понедельник}
+        start: {type: string, example: "09:00", description: самое раннее начало, местное время человека}
+        end: {type: string, example: "18:00", description: самое позднее окончание; бывает 24:00}
+        periods:
+          type: array
+          items:
+            type: object
+            properties:
+              days: {type: array, items: {type: integer}}
+              start: {type: string}
+              end: {type: string}
+        utc_offset: {type: integer, description: смещение пояса человека от UTC сейчас, минуты (Москва — 180)}
+        source: {type: string, enum: [outlook, settings], description: только в /api/me}
+        outlook_missing: {type: boolean, description: "только в /api/me: просили Outlook, но рабочего времени там нет"}
     InviteStatus:
       type: string
       enum: [new, seen, done]
@@ -560,6 +588,11 @@ components:
         work_start: {type: string, example: "09:00"}
         work_end: {type: string, example: "18:00"}
         work_days: {type: array, items: {type: integer, minimum: 0, maximum: 6}, description: 0 — понедельник}
+        work_hours_source:
+          type: string
+          enum: [outlook, settings]
+          default: outlook
+          description: "outlook — рабочее время людей из Outlook (work_start/work_end/work_days — запасные); settings — только эти часы"
         free_slots_count: {type: integer, minimum: 1, maximum: 20}
         slot_search_days: {type: integer, minimum: 1, maximum: 31}
         llm_backend: {type: string, enum: [proxy, serve], default: proxy}

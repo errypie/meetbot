@@ -147,6 +147,39 @@ class Api(unittest.TestCase):
                     dict(body, attendees=["nope"]), dict(body, start="вчера")):
             self.assertEqual(self.call("POST", "/api/meetings", bad)[0], 400, bad)
 
+    def test_working_hours_from_outlook(self):
+        me = self.call("GET", "/api/me")[1]["working_hours"]
+        self.assertEqual((me["source"], me["start"], me["end"], me["days"]), ("outlook", "09:00", "18:00", [0, 1, 2, 3, 4]))
+        tz = datetime.now().astimezone().tzinfo
+        # Волкова на 2 часа восточнее: её 9–18 — это мои 7–16; Кузнецова работает с 10. Общее окно — 10–16 у меня.
+        data = self.call("POST", "/api/slots", {"attendees": ["volkova.ns@omega.example.ru", "kuznetsova.eo@sigma.example.ru"],
+                                                "duration": 60, "count": 10, "days": 10})[1]
+        self.assertEqual(len(data["slots"]), 10)
+        for slot in data["slots"]:
+            s, e = parse_iso(slot["start"]).astimezone(tz), parse_iso(slot["end"]).astimezone(tz)
+            self.assertLess(s.weekday(), 5, slot)
+            self.assertGreaterEqual(s.hour, 10, slot)
+            self.assertLessEqual((e.hour, e.minute), (16, 0), slot)
+        volkova = next(a for a in data["attendees"] if a["email"].startswith("volkova"))
+        self.assertEqual(volkova["working_hours"]["utc_offset"],
+                         int(datetime.now(tz).utcoffset().total_seconds() // 60) + 120)
+        fb = self.call("GET", "/api/freebusy?emails=volkova.ns@omega.example.ru,morozov.pa@sigma.example.ru")[1]["people"]
+        self.assertTrue(fb["volkova.ns@omega.example.ru"]["work"])
+        self.assertNotIn("work", fb["morozov.pa@sigma.example.ru"])  # в Outlook не задано — без ограничений
+
+        # источник «настройки»: мои часы из настроек, Outlook не используется
+        self.call("PUT", "/api/settings", {"work_hours_source": "settings", "work_start": "11:00"})
+        try:
+            self.assertEqual(self.call("GET", "/api/me")[1]["working_hours"]["start"], "11:00")
+            slots = self.call("POST", "/api/slots", {"attendees": ["volkova.ns@omega.example.ru"], "duration": 60,
+                                                     "count": 20, "days": 10})[1]["slots"]
+            self.assertTrue(all(parse_iso(x["start"]).astimezone(tz).hour >= 11 for x in slots))
+            # часы Волковой из Outlook больше не ограничивают: есть окна после 16:00 по-моему
+            self.assertTrue(any(parse_iso(x["end"]).astimezone(tz).hour >= 17 for x in slots))
+            self.assertEqual(self.call("PUT", "/api/settings", {"work_hours_source": "x"})[0], 400)
+        finally:
+            self.call("PUT", "/api/settings", {"work_hours_source": "outlook", "work_start": "09:00"})
+
     def test_poll_brings_new_invite(self):
         before = len(self.call("GET", "/api/invites")[1]["invites"])
         status, data, _ = self.call("POST", "/api/poll")
@@ -250,6 +283,62 @@ class ExchangeReplyTest(unittest.TestCase):
         from meetbot.exchange import CalendarError
         with self.assertRaises(CalendarError):
             cal.respond("gone", "gone-too", "decline")
+
+
+class WorkHoursTest(unittest.TestCase):
+    BERLIN = {"bias": -60,
+              "standard": {"bias": 0, "time": "03:00", "occurrence": 5, "month": 10, "weekday": 6},
+              "daylight": {"bias": -60, "time": "02:00", "occurrence": 5, "month": 3, "weekday": 6}}
+
+    def test_offsets_with_daylight_saving(self):
+        from meetbot.workhours import utc_offset
+        utc = timezone.utc
+        self.assertEqual(utc_offset({"bias": -180, "standard": None, "daylight": None}, datetime(2026, 7, 1, tzinfo=utc)), 180)
+        self.assertEqual(utc_offset(self.BERLIN, datetime(2026, 1, 15, tzinfo=utc)), 60)
+        self.assertEqual(utc_offset(self.BERLIN, datetime(2026, 7, 15, tzinfo=utc)), 120)
+        # 2026: летнее время с 29 марта 01:00 UTC до 25 октября 01:00 UTC
+        self.assertEqual(utc_offset(self.BERLIN, datetime(2026, 3, 29, 0, 59, tzinfo=utc)), 60)
+        self.assertEqual(utc_offset(self.BERLIN, datetime(2026, 3, 29, 1, 1, tzinfo=utc)), 120)
+        self.assertEqual(utc_offset(self.BERLIN, datetime(2026, 10, 25, 0, 59, tzinfo=utc)), 120)
+        self.assertEqual(utc_offset(self.BERLIN, datetime(2026, 10, 25, 1, 1, tzinfo=utc)), 60)
+
+    def test_intervals(self):
+        from meetbot.workhours import intervals, off_blocks
+        utc = timezone.utc
+        wh = {"periods": [{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "18:00"}],
+              "tz": {"bias": -180, "standard": None, "daylight": None}}
+        mon = datetime(2026, 12, 7, tzinfo=utc)
+        got = intervals(wh, mon, mon + timedelta(days=7))
+        self.assertEqual(len(got), 5)
+        self.assertEqual(got[0], (datetime(2026, 12, 7, 6, tzinfo=utc), datetime(2026, 12, 7, 15, tzinfo=utc)))
+        blocks = off_blocks(wh, mon, mon + timedelta(days=1))
+        self.assertEqual([(b["start"], b["end"]) for b in blocks],
+                         [("2026-12-07T00:00:00+00:00", "2026-12-07T06:00:00+00:00"),
+                          ("2026-12-07T15:00:00+00:00", "2026-12-08T00:00:00+00:00")])
+        summer = dict(wh, tz=self.BERLIN)
+        july = datetime(2026, 7, 6, tzinfo=utc)  # понедельник
+        self.assertEqual(intervals(summer, july, july + timedelta(days=1))[0][0], datetime(2026, 7, 6, 7, tzinfo=utc))
+
+    @unittest.skipIf(exchangelib is None, "нет exchangelib")
+    def test_from_ews(self):
+        from lxml import etree
+        from exchangelib.properties import FreeBusyView
+        from meetbot.workhours import from_ews
+        xml = ('<m:FreeBusyView xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" '
+               'xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">'
+               '<t:FreeBusyViewType>Detailed</t:FreeBusyViewType><t:WorkingHours><t:TimeZone><t:Bias>-60</t:Bias>'
+               '<t:StandardTime><t:Bias>0</t:Bias><t:Time>03:00:00</t:Time><t:DayOrder>5</t:DayOrder><t:Month>10</t:Month>'
+               '<t:DayOfWeek>Sunday</t:DayOfWeek></t:StandardTime><t:DaylightTime><t:Bias>-60</t:Bias><t:Time>02:00:00'
+               '</t:Time><t:DayOrder>5</t:DayOrder><t:Month>3</t:Month><t:DayOfWeek>Sunday</t:DayOfWeek></t:DaylightTime>'
+               '</t:TimeZone><t:WorkingPeriodArray><t:WorkingPeriod><t:DayOfWeek>Monday Tuesday Wednesday Thursday'
+               '</t:DayOfWeek><t:StartTimeInMinutes>540</t:StartTimeInMinutes><t:EndTimeInMinutes>1080'
+               '</t:EndTimeInMinutes></t:WorkingPeriod><t:WorkingPeriod><t:DayOfWeek>Friday</t:DayOfWeek>'
+               '<t:StartTimeInMinutes>540</t:StartTimeInMinutes><t:EndTimeInMinutes>1440</t:EndTimeInMinutes>'
+               '</t:WorkingPeriod></t:WorkingPeriodArray></t:WorkingHours></m:FreeBusyView>')
+        wh = from_ews(FreeBusyView.from_xml(etree.fromstring(xml.encode()), None))
+        self.assertEqual(wh["periods"], [{"days": [0, 1, 2, 3], "start": "09:00", "end": "18:00"},
+                                         {"days": [4], "start": "09:00", "end": "24:00"}])
+        self.assertEqual(wh["tz"], self.BERLIN)
 
 
 class LLMClientTest(unittest.TestCase):

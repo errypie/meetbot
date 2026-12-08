@@ -14,6 +14,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Sequence
 
+from . import workhours
 from .slots import local_tz
 
 SERVER_RE = re.compile(r"[a-zA-Z0-9.-]+")
@@ -85,7 +86,8 @@ class ExchangeCalendar:
 
     # --- другие люди -----------------------------------------------------------
     def free_busy(self, emails: Sequence[str], start: datetime, end: datetime) -> Dict[str, dict]:
-        """Занятость людей и переговорных: {адрес: {"blocks": [...]}} или {адрес: {"error": текст}}."""
+        """Занятость людей и переговорных: {адрес: {"blocks": [...], "working_hours": {...} | None}}
+        или {адрес: {"error": текст}}. Рабочее время — из Outlook человека (см. workhours.py)."""
         from exchangelib import EWSDateTime
 
         tz = self.account.default_timezone
@@ -105,7 +107,7 @@ class ExchangeCalendar:
                 blocks.append({"start": _utc_iso(bs), "end": _utc_iso(be), "busy_type": ev.busy_type or "Busy",
                                "subject": (details.subject if details else "") or "",
                                "location": (details.location if details else "") or ""})
-            out[email] = {"blocks": blocks}
+            out[email] = {"blocks": blocks, "working_hours": workhours.from_ews(view)}
         return out
 
     def shared_events(self, email: str, start: datetime, end: datetime) -> dict:

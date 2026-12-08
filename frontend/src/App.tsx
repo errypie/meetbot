@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ApiError, api, isBank, type Answer, type CalEvent, type Health, type Invite, type RoomList, type Settings } from './api'
+import { ApiError, api, isBank, type Answer, type CalEvent, type Health, type Invite, type RoomList, type Settings, type WorkingHours } from './api'
 import { buildDirectory, daySummary } from './assistant'
 import { MonthGrid, monthRange } from './components/MonthGrid'
 import { PlanSheet, type Draft, type PlanPreset } from './components/PlanSheet'
@@ -22,7 +22,7 @@ export default function App() {
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()))
   const [settings, setSettings] = useState<Settings | null>(null)
   const [health, setHealth] = useState<Health | null>(null)
-  const [me, setMe] = useState({ email: '', fake: false })
+  const [me, setMe] = useState<{ email: string; fake: boolean; working_hours?: WorkingHours }>({ email: '', fake: false })
   const [events, setEvents] = useState<CalEvent[]>([])
   const [eventsError, setEventsError] = useState<ApiError | null>(null)
   const [invites, setInvites] = useState<Invite[]>([])
@@ -52,7 +52,9 @@ export default function App() {
   useEffect(() => localStorage.setItem('meetbot.bank', JSON.stringify(bankLayer)), [bankLayer])
 
   // видимые дни
-  const workKey = (settings?.work_days ?? [0, 1, 2, 3, 4]).join()
+  // рабочее время: из Outlook (через /api/me), иначе из настроек
+  const hoursSrc = me.working_hours ?? (settings ? { days: settings.work_days, start: settings.work_start, end: settings.work_end } : null)
+  const workKey = (hoursSrc?.days ?? [0, 1, 2, 3, 4]).join()
   const days = useMemo(() => {
     if (view === 'day') return [anchor]
     const wd = workKey.split(',').map(Number)
@@ -103,7 +105,7 @@ export default function App() {
   const directory = useMemo(() => buildDirectory(invites, colleagues, me.email), [invites, colleagues, me.email])
   const visible = bankLayer ? events : events.filter(e => !isBank(e))
   const overlays: Overlay[] = colleagues.filter(c => c.on).map(c => ({ ...c, events: shared[c.email] ?? [] }))
-  const ws = parseHM(settings?.work_start ?? '09:00'), we = parseHM(settings?.work_end ?? '18:00')
+  const ws = parseHM(hoursSrc?.start ?? '09:00'), we = parseHM(hoursSrc?.end ?? '18:00')
   const hours = useMemo<[number, number]>(() => {
     let h0 = Math.floor(ws / 60), h1 = Math.ceil(we / 60)
     for (const e of events) {
@@ -256,7 +258,7 @@ export default function App() {
       </div>
 
       {plan && (
-        <PlanSheet preset={plan} directory={directory} myEvents={events} settings={settings} rooms={rooms} now={now}
+        <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
           onClose={() => setPlan(null)} onError={onError}
           onSend={send} />
       )}
@@ -265,7 +267,7 @@ export default function App() {
         onRespond={(inv, answer) => respond(inv, answer).then(() => setOpened(null))}
         onPlan={(people, duration, subject) => { setOpened(null); setPlan({ people: people.filter(p => p.email !== me.email), duration, subject }) }} />}
       {settingsOpen && <SettingsSheet health={health} onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}
-        onSaved={s => { setSettings(s); loadEvents(); loadHealth() }} />}
+        onSaved={s => { setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
 
       <div className="toasts">
         {toasts.map(t => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.text}{t.sub && <small>{t.sub}</small>}</div>)}

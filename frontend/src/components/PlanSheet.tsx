@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, isBank, type BusyBlock, type CalEvent, type Invite, type Person, type RoomList, type Settings, type Slot } from '../api'
+import { api, isBank, type CalEvent, type Invite, type Person, type PersonBusy, type WorkingHours, type RoomList, type Settings, type Slot } from '../api'
 import { parseCommand } from '../assistant'
 import { DAY, MIN, addDays, hhmm, longDay, overlaps, parseHM, range, startOfDay } from '../time'
 import { Spark } from './icons'
@@ -16,6 +16,7 @@ interface Props {
   preset: PlanPreset
   directory: Person[]
   myEvents: CalEvent[]
+  myHours: WorkingHours | null
   settings: Settings | null
   rooms: RoomList[]
   now: Date
@@ -26,9 +27,11 @@ interface Props {
 
 const COLORS = ['#5856d6', '#ac6300', '#006e28', '#004493', '#af52de', '#c41e3a']
 const DURATIONS = [15, 30, 45, 60, 90, 120]
+const inDayRange = (w: { start: string; end: string }, day: Date) =>
+  Date.parse(w.start) < day.getTime() + DAY && Date.parse(w.end) > day.getTime()
 const fmtDur = (m: number) => (m % 60 ? `${m} мин` : m === 60 ? '1 час' : `${m / 60} ч`)
 
-export function PlanSheet({ preset, directory, myEvents, settings, rooms, now, onClose, onSend, onError }: Props) {
+export function PlanSheet({ preset, directory, myEvents, myHours, settings, rooms, now, onClose, onSend, onError }: Props) {
   const parsed = useMemo(() => parseCommand(preset.text ?? '', directory, now), []) // eslint-disable-line react-hooks/exhaustive-deps
   const [text, setText] = useState(preset.text ?? '')
   const [duration, setDuration] = useState(preset.duration ?? parsed.duration)
@@ -40,7 +43,7 @@ export function PlanSheet({ preset, directory, myEvents, settings, rooms, now, o
   const [errors, setErrors] = useState<string[]>([])
   const [sel, setSel] = useState(0)
   const [roomFor, setRoomFor] = useState<Record<string, string>>({})
-  const [fb, setFb] = useState<Record<string, { blocks?: BusyBlock[]; error?: string }>>({})
+  const [fb, setFb] = useState<Record<string, PersonBusy>>({})
   const [subject, setSubject] = useState(preset.subject ?? '')
   const [room, setRoom] = useState('')
   const [online, setOnline] = useState(true)
@@ -116,7 +119,11 @@ export function PlanSheet({ preset, directory, myEvents, settings, rooms, now, o
   }
 
   // временная шкала: рабочие часы из настроек
-  const ws = Math.floor(parseHM(settings?.work_start ?? '09:00') / 60), we = Math.ceil(parseHM(settings?.work_end ?? '18:00') / 60)
+  const hStart = myHours?.start ?? settings?.work_start ?? '09:00', hEnd = myHours?.end ?? settings?.work_end ?? '18:00'
+  // шкала шире моего дня, если у участников из других поясов рабочий день сдвинут
+  const otherWork = Object.values(fb).flatMap(i => i.work ?? []).filter(w => slotDay && inDayRange(w, slotDay))
+  const ws = Math.min(Math.floor(parseHM(hStart) / 60), ...otherWork.map(w => new Date(w.start).getHours()))
+  const we = Math.max(Math.ceil(parseHM(hEnd) / 60), ...otherWork.map(w => { const d = new Date(w.end); return d.getHours() + (d.getMinutes() ? 1 : 0) || 24 }))
   const hours = Array.from({ length: we - ws }, (_, i) => ws + i)
   const pct = (t: number) => slotDay ? ((t - slotDay.getTime()) / MIN / 60 - ws) / (we - ws) * 100 : 0
   const inDay = (s: number, e: number) => slotDay && s < slotDay.getTime() + DAY && e > slotDay.getTime()
@@ -130,6 +137,36 @@ export function PlanSheet({ preset, directory, myEvents, settings, rooms, now, o
       {slot && <div className="pick" style={{ left: `${pct(Date.parse(slot.start))}%`, width: `${pct(Date.parse(slot.end)) - pct(Date.parse(slot.start))}%` }} />}
     </div>
   )
+  // нерабочее время участника: дополнение его рабочих интервалов внутри дня
+  const offHours = (work?: { start: string; end: string }[]) => {
+    if (!work || !slotDay) return []
+    const ds = slotDay.getTime(), de = ds + DAY
+    const ints = work.map(w => [Date.parse(w.start), Date.parse(w.end)] as [number, number]).filter(([a, b]) => a < de && b > ds)
+    const out: { s: number; e: number; label: string; cls: string }[] = []
+    let cur = ds
+    for (const [a, b] of ints.sort((x, y) => x[0] - y[0])) {
+      if (a > cur) out.push({ s: cur, e: a, label: 'нерабочее', cls: 'off' })
+      cur = Math.max(cur, b)
+    }
+    if (cur < de) out.push({ s: cur, e: de, label: 'нерабочее', cls: 'off' })
+    return out
+  }
+  const myOff = myHours && slotDay && myHours.periods.some(p => p.days.includes((slotDay.getDay() + 6) % 7))
+    ? offHours(myHours.periods.filter(p => p.days.includes((slotDay.getDay() + 6) % 7)).map(p => ({
+      start: new Date(slotDay.getTime() + parseHM(p.start) * MIN).toISOString(),
+      end: new Date(slotDay.getTime() + parseHM(p.end) * MIN).toISOString() })))
+    : []
+  const myOffset = -new Date().getTimezoneOffset()
+  const tzShift = (email: string) => {
+    const o = fb[email]?.working_hours?.utc_offset
+    if (o === undefined || o === myOffset) return ''
+    const h = (o - myOffset) / 60
+    return `${h > 0 ? '+' : '−'}${Math.abs(h)} ч`
+  }
+  const hoursTitle = (email: string) => {
+    const w = fb[email]?.working_hours
+    return w ? `${email}\nРабочее время в Outlook: ${w.start}–${w.end} по своему времени` : `${email}\nРабочее время в Outlook не задано`
+  }
   const mine = myEvents.filter(e => !isBank(e) && e.free_busy !== 'Free' && !e.all_day)
   const bank = myEvents.filter(isBank)
 
@@ -165,7 +202,8 @@ export function PlanSheet({ preset, directory, myEvents, settings, rooms, now, o
                 <datalist id="people-dir">{directory.map(p => <option key={p.email} value={p.email}>{p.name}</option>)}</datalist>
               </span>
             ) : <button className="chip-p add" onClick={() => setAdding(true)}>+ участник</button>}
-            <span className="chip-p">📅 {settings?.work_start ?? '09:00'}–{settings?.work_end ?? '18:00'}, {days === 1 ? longDay(from) : `${days} дн. с ${hhmm(from) === '00:00' ? longDay(from) : 'сейчас'}`}</span>
+            <span className="chip-p" title={myHours?.source === 'outlook' ? 'Рабочее время участников из Outlook' : 'Рабочее время из настроек'}>
+              📅 {myHours?.source === 'outlook' ? 'рабочее время из Outlook' : `${hStart}–${hEnd}`}, {days === 1 ? longDay(from) : `${days} дн. с ${hhmm(from) === '00:00' ? longDay(from) : 'сейчас'}`}</span>
             <span className="chip-p">⦸ без общебанковских</span>
           </div>
           {unknown.length > 0 && <div className="unknown">Не нашёл в справочнике: {unknown.join(', ')} — добавьте почтой через «+ участник».</div>}
@@ -205,15 +243,18 @@ export function PlanSheet({ preset, directory, myEvents, settings, rooms, now, o
               </div>
               <div className="tl-row">
                 <div className="tl-name"><b>Вы</b></div>
-                {track(mine.map(e => ({ s: Date.parse(e.start), e: Date.parse(e.end), label: e.subject, cls: e.free_busy === 'Tentative' ? 'tent' : '' })))}
+                {track([...myOff, ...mine.map(e => ({ s: Date.parse(e.start), e: Date.parse(e.end), label: e.subject, cls: e.free_busy === 'Tentative' ? 'tent' : '' }))])}
               </div>
               {people.map(p => (
                 <div key={p.email} className="tl-row">
-                  <div className="tl-name" title={p.email}><i className="pdot" style={{ background: color(p.email) }} /><span>{p.name}</span></div>
+                  <div className="tl-name" title={hoursTitle(p.email)}>
+                    <i className="pdot" style={{ background: color(p.email) }} /><span>{p.name}</span>
+                    {tzShift(p.email) && <small className="tz">{tzShift(p.email)}</small>}
+                  </div>
                   {fb[p.email]?.error ? <div className="tl-err">{fb[p.email].error}</div>
-                    : track((fb[p.email]?.blocks ?? []).filter(b => b.busy_type !== 'Free').map(b => ({
+                    : track([...offHours(fb[p.email]?.work), ...(fb[p.email]?.blocks ?? []).filter(b => b.busy_type !== 'Free').map(b => ({
                       s: Date.parse(b.start), e: Date.parse(b.end), label: b.subject || (b.busy_type === 'Tentative' ? 'под вопросом' : 'занят'),
-                      cls: b.busy_type === 'Tentative' ? 'tent' : '' })))}
+                      cls: b.busy_type === 'Tentative' ? 'tent' : '' }))])}
                 </div>
               ))}
               <div className="tl-row">
