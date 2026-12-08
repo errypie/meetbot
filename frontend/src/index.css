@@ -187,14 +187,110 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .people .busy { color: var(--error) }
 .empty { color: var(--outline); text-align: center; padding: 24px 8px; line-height: 1.5 }
 
-/* шторка (планирование, встреча, настройки) */
-.veil { position: fixed; inset: 0; background: rgba(26, 27, 31, .18); backdrop-filter: blur(6px); display: flex; align-items: flex-start; justify-content: center; padding-top: 7vh; z-index: 50 }
-.sheet { width: 1100px; max-width: calc(100vw - 48px); max-height: 86vh; overflow-y: auto; background: #fff; border-radius: 16px;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, .22), 0 4px 12px rgba(0, 0, 0, .06); border: 1px solid var(--line) }
-.sheet.narrow { width: 600px }
-.sheet section { padding: 18px 24px; border-bottom: 1px solid var(--line) }
-.sheet section:last-child { border-bottom: 0 }
-.sheet h4 { font-size: 15px; font-weight: 600; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px }
+/* панель справа (встреча, планирование, настройки, категории) — календарь остаётся виден */
+.panel { position: fixed; top: 57px; right: 0; bottom: 0; width: 460px; max-width: calc(100vw - 260px); z-index: 40; background: #fff;
+  border-left: 1px solid var(--line); box-shadow: -18px 0 48px rgba(0, 0, 0, .10), -2px 0 6px rgba(0, 0, 0, .04);
+  display: flex; flex-direction: column; animation: slide-in .16s ease-out }
+.panel.wide { width: 780px }
+.panel.max { width: auto; left: 240px; max-width: none }
+.panel.solo { position: static; width: auto; max-width: none; height: 100%; box-shadow: none; border: 0; animation: none }
+@keyframes slide-in { from { transform: translateX(24px); opacity: .4 } }
+.p-bar { height: 4px; flex: none; background: var(--primary-c) }
+.p-head { display: flex; align-items: center; gap: 4px; padding: 12px 12px 10px 24px; border-bottom: 1px solid var(--line); flex: none }
+.p-head h2 { flex: 1; font-size: 17px; font-weight: 600; line-height: 1.3; min-width: 0; overflow-wrap: anywhere }
+.icon-btn { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--on-var); flex: none }
+.icon-btn:hover { background: var(--cont); color: var(--on) }
+.p-body { flex: 1; overflow-y: auto; padding: 16px 24px 24px; display: flex; flex-direction: column; gap: 14px }
+.p-body > section { padding: 0 0 16px; border-bottom: 1px solid var(--line) }
+.p-body > section:last-child { border-bottom: 0 }
+.p-body h4 { font-size: 14px; font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px }
+.p-foot { flex: none; border-top: 1px solid var(--line); padding: 12px 24px; display: flex; flex-direction: column; gap: 10px; background: rgba(250, 249, 254, .9) }
+.p-foot .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end }
+.p-foot .note { margin-right: auto; color: var(--outline); font-size: 12px }
+.p-foot textarea { width: 100%; border-radius: 8px; border: 1px solid var(--ov); padding: 8px 10px; font: inherit; resize: vertical; outline: none; min-height: 40px }
+.p-foot textarea:focus { border-color: var(--primary-c) }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--primary-c) }
+.btn.danger { color: #d70015 }
+.ev.sel { box-shadow: 0 0 0 2px var(--primary-c), 0 4px 12px rgba(0, 0, 0, .12); z-index: 7 }
+
+/* встреча */
+.ep-rows { display: flex; flex-direction: column; gap: 8px }
+.ep-row { display: flex; gap: 10px; align-items: baseline; line-height: 1.45 }
+.ep-row .ic { width: 18px; text-align: center; flex: none; filter: grayscale(.3) }
+.ep-row .why, .why { color: var(--outline); font-size: 12px }
+.cat-pill { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; border: 1px solid var(--ov); background: var(--high); color: var(--on-var) }
+.cdot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; flex: none; vertical-align: 1px }
+.hint.bad { background: var(--err-c); color: var(--on-err-c) }
+.ep-grid { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 18px; align-items: start }
+.ep-grid .people-block { position: sticky; top: 0 }
+.ep-stack { display: flex; flex-direction: column-reverse; gap: 14px }
+.panel.normal .ep-grid { grid-template-columns: 1fr }
+.ep-text { white-space: pre-wrap; color: var(--on); background: var(--low); border-radius: 8px; padding: 12px 14px; line-height: 1.5 }
+.doc { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; flex: none }
+.doc iframe { display: block; width: 100%; border: 0; background: #fff }
+.doc-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; background: var(--amber-c); color: #6a3b00; font-size: 12px }
+.doc-bar span { flex: 1 }
+
+/* участники: фото, сводка ответов, группы */
+.avatar { position: relative; border-radius: 50%; display: inline-grid; place-items: center; font-weight: 600; flex: none; overflow: hidden; letter-spacing: -.02em }
+.avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+.avatar.more { background: var(--high); color: var(--on-var); font-size: 10px }
+.ava-stack { display: inline-flex; align-items: center }
+.ava-stack .avatar { box-shadow: 0 0 0 2px #fff }
+.ava-stack .avatar + .avatar { margin-left: -7px }
+.people-block { display: flex; flex-direction: column; gap: 8px }
+.people-block .org { padding: 0 }
+.people-block .org small { display: block; font-size: 11px; color: var(--outline); font-weight: 400 }
+.resp-sum { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--on-var); padding: 8px 10px; background: var(--low); border-radius: 10px }
+.resp-sum .ava-stack .avatar { box-shadow: 0 0 0 2px var(--low) }
+.pp-list { list-style: none; display: flex; flex-direction: column; gap: 2px }
+.pp { display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 8px; min-width: 0 }
+.pp:hover { background: var(--low) }
+.pp .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500 }
+.pp .rs { font-size: 11px; color: var(--outline); white-space: nowrap }
+.r-Accept { color: var(--on-green) } .pp .rs.r-Accept { color: #2c8a45 }
+.r-Decline, .pp .rs.r-Decline { color: var(--error) }
+.r-Tentative, .pp .rs.r-Tentative { color: var(--amber) }
+.pp-group { border: 1px solid var(--line); border-radius: 10px; padding: 0 4px }
+.pp-group summary { cursor: pointer; padding: 8px 6px; font-weight: 500; display: flex; align-items: center; gap: 8px; list-style: none }
+.pp-group summary::-webkit-details-marker { display: none }
+.pp-group summary::after { content: '⌄'; margin-left: auto; color: var(--outline); transition: transform .15s }
+.pp-group[open] summary::after { transform: rotate(180deg) }
+.pp-group summary b { color: var(--on-var); font-weight: 600 }
+.pp-group .dot { width: 8px; height: 8px }
+.pp-group .dot.r-Accept { background: var(--green) } .pp-group .dot.r-Decline { background: #ff3b30 }
+.pp-group .dot.r-Tentative { background: #ff9f0a } .pp-group .dot.r-None { background: var(--ov) }
+.pp-group .pp-list { padding-bottom: 6px }
+.rooms { font-size: 12px; color: var(--on-var) }
+.card-row { display: flex; align-items: center; gap: 8px }
+.card-row .link { margin-left: auto; padding: 2px 4px }
+.card.small b { display: flex; align-items: center }
+.auto-done { font-size: 12px; color: var(--on-var) }
+.auto-done summary { cursor: pointer; padding: 4px 2px; font-weight: 600 }
+.auto-row { display: flex; gap: 8px; align-items: baseline; text-align: left; width: 100%; padding: 6px 4px; border-radius: 8px }
+.auto-row:hover { background: var(--cont) }
+.auto-row small { display: block; color: var(--outline) }
+
+/* категории */
+.cats { display: grid; grid-template-columns: 210px 1fr; gap: 20px; min-height: 100% }
+.cat-list { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 12px }
+.cat-list button { display: flex; align-items: baseline; gap: 4px; text-align: left; padding: 8px 10px; border-radius: 8px }
+.cat-list button:hover { background: var(--low) }
+.cat-list button.on { background: rgba(216, 226, 255, .55); color: var(--on-pfv) }
+.cat-list small { display: block; font-size: 11px; color: var(--outline) }
+.cat-list .add { color: var(--primary-c); font-weight: 500; margin-top: 6px }
+.cat-form { display: flex; flex-direction: column; gap: 14px; min-width: 0 }
+.cat-form h4 { margin: 6px 0 0 }
+.cat-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.cat-name { flex: 1; min-width: 180px; height: 40px; font-size: 16px; font-weight: 600; border: 1px solid var(--ov); border-radius: 10px; padding: 0 12px; outline: none }
+.cat-name:focus { border-color: var(--primary-c) }
+.colors { display: flex; gap: 4px; align-items: center }
+.colors button { width: 20px; height: 20px; border-radius: 50% }
+.colors button.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--on-var) }
+.colors input[type=color] { width: 24px; height: 24px; border: 0; padding: 0; background: none }
+.seg.wide { display: flex; width: 100% }
+.seg.wide button { flex: 1; padding: 8px 10px }
+.app.solo { min-width: 0 }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px }
 .chip-p { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid var(--ov); font-weight: 500; background: #fff }
 .chip-p.add { border-style: dashed; color: var(--primary-c) }
@@ -241,8 +337,6 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .days-pick { display: flex; gap: 6px }
 .days-pick button { width: 36px; height: 32px; border-radius: 8px; border: 1px solid var(--ov) }
 .days-pick button.on { background: var(--primary-c); color: #fff; border-color: transparent }
-.ev-detail p { margin-bottom: 6px; line-height: 1.45 }
-.ev-detail .body { white-space: pre-wrap; color: var(--on-var); max-height: 240px; overflow-y: auto; background: var(--low); border-radius: 8px; padding: 10px 12px; margin-top: 8px }
 
 /* уведомления */
 .toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 80 }

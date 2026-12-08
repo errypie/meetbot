@@ -3,6 +3,7 @@ import { api, isBank, type CalEvent, type Invite, type Person, type PersonBusy, 
 import { parseCommand } from '../assistant'
 import { DAY, MIN, addDays, hhmm, longDay, overlaps, parseHM, range, startOfDay } from '../time'
 import { Spark } from './icons'
+import { Panel } from './Panel'
 
 export interface PlanPreset {
   text?: string; people?: Person[]; duration?: number; subject?: string; from?: Date; days?: number
@@ -170,9 +171,22 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
   const mine = myEvents.filter(e => !isBank(e) && e.free_busy !== 'Free' && !e.all_day)
   const bank = myEvents.filter(isBank)
 
+  const foot = (
+    <div className="row">
+      <span className="note">{slot ? `${longDay(new Date(slot.start))}, ${range(new Date(slot.start), new Date(slot.end))} · ${people.length + 1} участн.` : 'Esc — закрыть'}</span>
+      <button className="btn primary" disabled={!slot || (!reply && !subject.trim()) || sending}
+        onClick={() => {
+          if (!slot) return
+          setSending(true)
+          onSend({ subject: subject.trim(), slot, people, room, online, body: body.trim() }).finally(() => setSending(false))
+        }}>
+        {sending ? 'Отправляю…' : !reply ? 'Отправить приглашение'
+          : reply.answer === 'decline' ? 'Отклонить и предложить это время' : 'Предложить это время'}
+      </button>
+    </div>
+  )
   return (
-    <div className="veil" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="sheet" role="dialog" aria-label="Планирование встречи">
+    <Panel title={reply ? `Другое время: ${reply.invite.subject}` : 'Новая встреча'} size="wide" onClose={onClose} foot={foot} storeKey="meetbot.planMax">
         <section>
           <label className="ask big">
             <Spark size={20} />
@@ -296,20 +310,6 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
           </div>
         </section>
         )}
-        <section className="foot">
-          <span className="note">{slot ? `${longDay(new Date(slot.start))}, ${range(new Date(slot.start), new Date(slot.end))} · ${people.length + 1} участн.` : 'Esc — закрыть'}</span>
-          <button className="btn" onClick={onClose}>Отмена</button>
-          <button className="btn primary" disabled={!slot || (!reply && !subject.trim()) || sending}
-            onClick={() => {
-              if (!slot) return
-              setSending(true)
-              onSend({ subject: subject.trim(), slot, people, room, online, body: body.trim() }).finally(() => setSending(false))
-            }}>
-            {sending ? 'Отправляю…' : !reply ? 'Отправить приглашение'
-              : reply.answer === 'decline' ? 'Отклонить и предложить это время' : 'Предложить это время'}
-          </button>
-        </section>
-      </div>
-    </div>
+    </Panel>
   )
 }

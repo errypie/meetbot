@@ -3,7 +3,9 @@ import { ApiError, api, isBank, type Answer, type CalEvent, type Health, type In
 import { buildDirectory, daySummary } from './assistant'
 import { MonthGrid, monthRange } from './components/MonthGrid'
 import { PlanSheet, type Draft, type PlanPreset } from './components/PlanSheet'
-import { EventSheet, SettingsSheet } from './components/Sheets'
+import { SettingsSheet } from './components/Sheets'
+import { EventPanel } from './components/EventPanel'
+import { CategoriesPanel } from './components/CategoriesPanel'
 import { Sidebar, type Colleague } from './components/Sidebar'
 import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
@@ -12,6 +14,9 @@ import { DAY, MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, startOfD
 
 type View = 'day' | 'week' | 'month'
 interface Toast { id: number; text: string; sub?: string; err?: boolean }
+
+const SOLO_EVENT = new URLSearchParams(location.search).get('event')  // встреча в отдельном окне
+const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('meetbot') : null  // окна сообщают друг другу об ответах
 
 const COLORS = ['#ac6300', '#006e28', '#5856d6', '#004493', '#af52de', '#c41e3a']
 const load = <T,>(k: string, d: T): T => { try { return JSON.parse(localStorage.getItem(k) ?? '') as T } catch { return d } }
@@ -32,8 +37,9 @@ export default function App() {
   const [bankLayer, setBankLayer] = useState(() => load('meetbot.bank', true))
   const [summaryHidden, setSummaryHidden] = useState(false)
   const [plan, setPlan] = useState<PlanPreset | null>(null)
-  const [opened, setOpened] = useState<CalEvent | null>(null)
+  const [opened, setOpened] = useState<{ id: string; preview?: CalEvent } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [catsOpen, setCatsOpen] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
 
   const toast = useCallback((text: string, sub?: string, err = false) => {
@@ -45,6 +51,16 @@ export default function App() {
     if (e instanceof ApiError) toast(e.message, e.hint, true)
     else toast(String(e), undefined, true)
   }, [toast])
+
+  // справа одна панель: новая закрывает предыдущую
+  const show = useCallback((what: 'plan' | 'event' | 'settings' | 'categories') => {
+    if (what !== 'plan') setPlan(null)
+    if (what !== 'event') setOpened(null)
+    if (what !== 'settings') setSettingsOpen(false)
+    if (what !== 'categories') setCatsOpen(false)
+  }, [])
+  const openPlan = useCallback((p: PlanPreset) => { show('plan'); setPlan(p) }, [show])
+  const openEvent = (id: string, preview?: CalEvent) => { show('event'); setOpened({ id, preview }) }
 
   useEffect(() => localStorage.setItem('meetbot.view', JSON.stringify(view)), [view])
   useEffect(() => localStorage.setItem('meetbot.colleagues',
@@ -96,11 +112,17 @@ export default function App() {
   // ⌘K открывает ассистента
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPlan(p => p ?? { text: '' }) }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!plan) openPlan({ text: '' }) }
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [])
+  }, [plan, openPlan])
+  useEffect(() => {
+    if (!bus) return
+    const on = () => { loadInvites(); loadEvents() }
+    bus.addEventListener('message', on)
+    return () => bus.removeEventListener('message', on)
+  }, [loadInvites, loadEvents])
 
   const directory = useMemo(() => buildDirectory(invites, colleagues, me.email), [invites, colleagues, me.email])
   const visible = bankLayer ? events : events.filter(e => !isBank(e))
@@ -135,7 +157,7 @@ export default function App() {
         toast(`${ANSWER_TEXT[answer]}: «${inv.subject}»`, slot
           ? `Организатору предложено ${longDay(new Date(slot.start))}, ${range(new Date(slot.start), new Date(slot.end))}`
           : `Ответ отправлен ${inv.organizer_name || inv.organizer || 'организатору'}`)
-        loadInvites(); loadEvents()
+        loadInvites(); loadEvents(); bus?.postMessage('changed')
       })
       .catch(onError)
   const send = (d: Draft) => {
@@ -156,11 +178,13 @@ export default function App() {
       loadEvents()
     }).catch(onError)
   }
+  const inviteFor = (calendarId: string) =>
+    invites.find(i => i.kind === 'request' && i.calendar_id && i.calendar_id === calendarId)
   const hide = (inv: Invite) => api.setInviteStatus(inv.id, 'done').then(loadInvites).catch(onError)
   const propose = (inv: Invite, answer: 'tentative' | 'decline') => {
     const s = inv.start ? Date.parse(inv.start) : now.getTime()
     const dur = inv.start && inv.end ? Math.round((Date.parse(inv.end) - s) / MIN) : 30
-    setPlan({
+    openPlan({
       people: [...inv.required, ...inv.optional].filter(p => p.email !== me.email && !p.email.startsWith('room-'))
         .map(p => ({ email: p.email, name: p.name || p.email })),
       duration: dur, subject: inv.subject, from: new Date(Math.max(now.getTime(), startOfDay(new Date(s)).getTime())), days: 7,
@@ -175,6 +199,24 @@ export default function App() {
   const ex = health?.exchange
   const exDot = !health ? 'err' : ex?.state === 'ok' ? 'ok' : ex?.state === 'connecting' ? 'warn' : 'err'
   const llmDot = !health ? '' : health.llm.ready ? 'ok' : health.llm.reachable ? 'warn' : 'err'
+
+  if (SOLO_EVENT) {
+    return (
+      <div className="app solo">
+        <EventPanel eventId={SOLO_EVENT} solo onClose={() => window.close()} onError={onError} invite={inviteFor(SOLO_EVENT)}
+          onRespond={(inv, answer, message, slot) => respond(inv, answer, message, slot).then(() => window.close())}
+          onPlan={(people, duration, subject) => openPlan({ people: people.filter(p => p.email !== me.email), duration, subject })}
+          onPropose={propose} />
+        {plan && (
+          <PlanSheet preset={plan} directory={directory} myEvents={events} myHours={me.working_hours ?? null} settings={settings} rooms={rooms} now={now}
+            onClose={() => setPlan(null)} onError={onError} onSend={send} />
+        )}
+        <div className="toasts">
+          {toasts.map(t => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.text}{t.sub && <small>{t.sub}</small>}</div>)}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="app">
@@ -192,13 +234,13 @@ export default function App() {
             <button key={v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{{ day: 'День', week: 'Неделя', month: 'Месяц' }[v]}</button>
           ))}
         </div>
-        <button className="ask" onClick={() => setPlan({ text: '' })}>
+        <button className="ask" onClick={() => openPlan({ text: '' })}>
           <Spark />
           <span className="ph">Спросите ассистента — «найди час с Петровой»</span>
           <span className="kbd">⌘K</span>
         </button>
         <div className="right">
-          <button className="btn primary" style={{ height: 32 }} onClick={() => setPlan({ text: '' })}>+ Запланировать встречу</button>
+          <button className="btn primary" style={{ height: 32 }} onClick={() => openPlan({ text: '' })}>+ Запланировать встречу</button>
           <div className="status">
             <span title={ex?.error ? `${ex.error}${ex.hint ? `\n${ex.hint}` : ''}` : ex?.fake ? 'Тестовый календарь' : `Exchange: ${ex?.state ?? 'нет связи с meetbot'}`}>
               <i className={`dot ${exDot}`} />Exchange{ex?.fake ? ' · тест' : ''}
@@ -207,14 +249,15 @@ export default function App() {
               <i className={`dot ${llmDot}`} />GigaCode
             </span>
           </div>
-          <button className="gear" title="Настройки" onClick={() => setSettingsOpen(true)}><Gear /></button>
+          <button className="btn" style={{ height: 32 }} title="Категории встреч и авто-ответы" onClick={() => { show('categories'); setCatsOpen(true) }}>Категории</button>
+          <button className="gear" title="Настройки" onClick={() => { show('settings'); setSettingsOpen(true) }}><Gear /></button>
         </div>
       </header>
 
       {eventsError ? (
         <div className="summary error">
           <span className="text"><b>{eventsError.message}</b>{eventsError.hint ? ` — ${eventsError.hint}` : ''}</span>
-          <button className="link" onClick={() => setSettingsOpen(true)}>Настройки</button>
+          <button className="link" onClick={() => { show('settings'); setSettingsOpen(true) }}>Настройки</button>
           <button className="link" onClick={loadEvents}>Повторить</button>
         </div>
       ) : !summaryHidden && (
@@ -251,10 +294,10 @@ export default function App() {
           ? <MonthGrid anchor={anchor} events={visible} now={now} onDay={d => { setAnchor(d); setView('day') }} />
           : <WeekGrid days={days} events={visible} overlays={overlays} hours={hours} now={now}
               suggest={showSuggest && sum.free ? [sum.free[0], Math.min(sum.free[1], sum.free[0] + 60 * MIN)] : null}
-              onEvent={setOpened}
-              onSuggest={s => setPlan({ text: '', from: new Date(s), days: 1, duration: 60 })} />}
+              onEvent={e => e.id && openEvent(e.id, e)} selected={opened?.id ?? null}
+              onSuggest={s => openPlan({ text: '', from: new Date(s), days: 1, duration: 60 })} />}
         <Invites invites={invites} events={events} me={me.email} onPropose={propose} onRespond={respond} onHide={hide}
-          onRefresh={refresh} onError={onError} />
+          onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
       </div>
 
       {plan && (
@@ -262,12 +305,16 @@ export default function App() {
           onClose={() => setPlan(null)} onError={onError}
           onSend={send} />
       )}
-      {opened && <EventSheet event={opened} onClose={() => setOpened(null)} onError={onError}
-        invite={invites.find(i => i.kind === 'request' && i.status !== 'done' && i.calendar_id && i.calendar_id === opened.id)}
-        onRespond={(inv, answer) => respond(inv, answer).then(() => setOpened(null))}
-        onPlan={(people, duration, subject) => { setOpened(null); setPlan({ people: people.filter(p => p.email !== me.email), duration, subject }) }} />}
+      {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={() => setOpened(null)} onError={onError}
+        invite={inviteFor(opened.id)}
+        onRespond={(inv, answer, message, slot) => respond(inv, answer, message, slot).then(() => setOpened(null))}
+        onPropose={propose}
+        onPlan={(people, duration, subject) => openPlan({ people: people.filter(p => p.email !== me.email), duration, subject })} />}
       {settingsOpen && <SettingsSheet health={health} onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}
+        onCategories={() => { show('categories'); setCatsOpen(true) }}
         onSaved={s => { setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
+      {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={() => setCatsOpen(false)} onError={onError}
+        toast={(t, sub) => toast(t, sub)} onSaved={() => { loadEvents(); loadInvites() }} />}
 
       <div className="toasts">
         {toasts.map(t => <div key={t.id} className={`toast${t.err ? ' err' : ''}`}>{t.text}{t.sub && <small>{t.sub}</small>}</div>)}

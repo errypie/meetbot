@@ -18,6 +18,7 @@ tags:
   - name: Приглашения
   - name: Планирование
   - name: Модель
+  - name: Категории
 paths:
   /api/health:
     get:
@@ -103,15 +104,88 @@ paths:
     get:
       tags: [Календарь]
       summary: Встреча целиком
-      description: id передаётся параметром, потому что в id Exchange бывают `/`, `+` и `=`.
+      description: |
+        id передаётся параметром, потому что в id Exchange бывают `/`, `+` и `=`.
+        `doc` — описание в том же виде, что в Outlook: очищенный HTML для `<iframe srcdoc sandbox>`, без скриптов,
+        встроенные картинки (cid:) подставлены из вложений. Картинки из интернета скрыты (`blocked` — сколько),
+        с `remote=1` — показаны.
       parameters:
         - {name: id, in: query, required: true, schema: {type: string}}
+        - {name: remote, in: query, schema: {type: string, enum: ["1"]}, description: показать картинки из интернета}
       responses:
         "200":
           description: OK
           content: {application/json: {schema: {$ref: "#/components/schemas/EventDetail"}}}
         "400": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /api/photo:
+    get:
+      tags: [Календарь]
+      summary: Фото человека из Exchange
+      description: GetUserPhoto (Exchange 2013+), 96×96. Нет фото — 204 без тела, тогда показывают инициалы. Кэш на сутки.
+      parameters:
+        - {name: email, in: query, required: true, schema: {type: string, format: email}}
+      responses:
+        "200":
+          description: Картинка
+          content: {image/jpeg: {}, image/png: {}, image/gif: {}}
+        "204": {description: Фото нет}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/categories:
+    get:
+      tags: [Категории]
+      summary: Категории встреч
+      description: |
+        Порядок важен: категория определяется первой подходящей по правилам (категория Outlook, организатор, слова).
+        Если правила не сработали, категорию выбирает модель по описаниям `prompt`. Цвет красит встречи в календаре.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categories: {type: array, items: {$ref: "#/components/schemas/Category"}}
+    put:
+      tags: [Категории]
+      summary: Сохранить категории
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [categories]
+              properties:
+                categories: {type: array, maxItems: 30, items: {$ref: "#/components/schemas/Category"}}
+      responses:
+        "200":
+          description: Сохранённые категории (после проверки)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  categories: {type: array, items: {$ref: "#/components/schemas/Category"}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/invites/triage:
+    post:
+      tags: [Категории]
+      summary: Переразобрать приглашения
+      description: |
+        Заново определяет категорию и решение для приглашений без ответа (например, после правки категорий).
+        Категории в авто-режиме при этом отвечают сами, если включён `auto_reply`.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated: {type: integer}
+                  sent: {type: integer, description: сколько ответов ушло автоматически}
   /api/calendars/shared:
     get:
       tags: [Календарь]
@@ -426,6 +500,8 @@ components:
         recurring: {type: boolean}
         categories: {type: array, items: {type: string}, description: "категории Outlook; «Общебанковское» — мероприятие банка"}
         private: {type: boolean}
+        category: {type: string, nullable: true, description: категория meetbot по правилам (без модели)}
+        color: {type: string, nullable: true, description: "цвет категории, #rrggbb"}
     EventDetail:
       allOf:
         - $ref: "#/components/schemas/Event"
@@ -436,6 +512,34 @@ components:
             optional: {type: array, items: {$ref: "#/components/schemas/Person"}}
             rooms: {type: array, items: {$ref: "#/components/schemas/Person"}}
             series_id: {type: string, nullable: true}
+            doc: {type: string, nullable: true, description: описание для iframe srcdoc; null — описания нет}
+            blocked: {type: integer, description: сколько картинок из интернета скрыто}
+    Category:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, maxLength: 60}
+        color: {type: string, example: "#5856d6"}
+        outlook: {type: array, items: {type: string}, description: категории Outlook}
+        organizers: {type: array, items: {type: string}, description: "адреса или домены вида @omega.ru"}
+        words: {type: array, items: {type: string}, description: слова в теме или тексте (подстрока, без учёта регистра)}
+        prompt: {type: string, description: когда выбирать — для модели; пусто — модель категорию не выбирает}
+        when_free: {type: string, enum: ["", accept, tentative], description: что делать, если время свободно}
+        when_busy:
+          type: string
+          enum: ["", tentative, decline, propose]
+          description: "если накладывается на мою встречу; propose — отклонить и предложить ближайшее окно, когда свободны все"
+        mode: {type: string, enum: [suggest, auto], description: "suggest — предлагает, отправляет человек; auto — отвечает сам"}
+        message: {type: string, description: комментарий организатору, когда время занято}
+    Decision:
+      type: object
+      description: что сделать с приглашением по правилам категории
+      properties:
+        answer: {type: string, enum: [accept, tentative, decline]}
+        proposed: {allOf: [{$ref: "#/components/schemas/Slot"}], nullable: true}
+        message: {type: string}
+        auto: {type: boolean, description: категория в авто-режиме}
+        reason: {type: string, example: "Релизы и ПСИ: время занято — отклонить и предложить другое время"}
     Conflict:
       type: object
       properties:
@@ -522,6 +626,12 @@ components:
             message: {type: string, nullable: true}
             proposed_start: {type: string, format: date-time, nullable: true}
             proposed_end: {type: string, format: date-time, nullable: true}
+            by: {type: string, enum: [me, auto], description: "auto — ответил ассистент по правилу категории"}
+        category: {type: string, nullable: true}
+        category_color: {type: string, nullable: true}
+        category_reason: {type: string, nullable: true, example: "в тексте «релиз»"}
+        decision: {allOf: [{$ref: "#/components/schemas/Decision"}], nullable: true}
+        auto_error: {type: string, description: почему авто-ответ не ушёл}
         conflicts:
           type: array
           nullable: true
@@ -593,6 +703,7 @@ components:
           enum: [outlook, settings]
           default: outlook
           description: "outlook — рабочее время людей из Outlook (work_start/work_end/work_days — запасные); settings — только эти часы"
+        auto_reply: {type: boolean, default: true, description: общий выключатель авто-ответов категорий}
         free_slots_count: {type: integer, minimum: 1, maximum: 20}
         slot_search_days: {type: integer, minimum: 1, maximum: 31}
         llm_backend: {type: string, enum: [proxy, serve], default: proxy}

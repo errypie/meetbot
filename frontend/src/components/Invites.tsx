@@ -3,14 +3,17 @@ import { api, type Answer, type CalEvent, type Invite, type InviteDetail } from 
 import { advise } from '../assistant'
 import { range, shortDay } from '../time'
 import { Spark } from './icons'
+import { AvatarStack } from './People'
 
 interface Props {
   invites: Invite[]
   events: CalEvent[]
   me: string
   onPropose: (inv: Invite, answer: 'tentative' | 'decline') => void
-  onRespond: (inv: Invite, answer: Answer, message?: string) => Promise<unknown>
+  onRespond: (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }) => Promise<unknown>
   onHide: (inv: Invite) => void
+  /** Открыть встречу в панели справа: описание, все участники */
+  onOpen: (inv: Invite) => void
   onRefresh: () => void
   onError: (e: unknown) => void
 }
@@ -21,15 +24,16 @@ const when = (i: Invite) => {
   return i.all_day ? shortDay(s) : `${shortDay(s)}, ${range(s, e)}`
 }
 
-function Card({ inv, events, me, open, onOpen, ...p }: Omit<Props, 'invites' | 'onRefresh'> & { inv: Invite; open: boolean; onOpen: () => void }) {
+function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' | 'onRefresh'> & { inv: Invite; open: boolean; onExpand: () => void }) {
   const [detail, setDetail] = useState<InviteDetail>()
   const [declining, setDeclining] = useState(false)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
-  const send = (answer: Answer, msg?: string) => {
+  const send = (answer: Answer, msg?: string, slot?: { start: string; end: string } | null) => {
     setBusy(true)
-    p.onRespond(inv, answer, msg).finally(() => setBusy(false))
+    p.onRespond(inv, answer, msg, slot ?? undefined).finally(() => setBusy(false))
   }
+  const dec = inv.decision
   useEffect(() => {
     if (!open || detail) return
     api.invite(inv.id).then(setDetail).catch(p.onError)
@@ -40,12 +44,12 @@ function Card({ inv, events, me, open, onOpen, ...p }: Omit<Props, 'invites' | '
   if (!open) {
     const others = [...inv.required, ...inv.optional].filter(x => x.email !== me)
     return (
-      <button className="card small" onClick={onOpen}>
+      <button className="card small" onClick={onExpand}>
         <div style={{ minWidth: 0 }}>
-          <b>{inv.subject}</b>
-          <p className="meta">{inv.kind === 'cancel' ? 'Отмена · ' : ''}{when(inv)}{others.length ? ` · ${others.length} участн.` : ''}</p>
+          <b>{inv.category_color && <i className="cdot" style={{ background: inv.category_color }} />}{inv.subject}</b>
+          <p className="meta">{inv.kind === 'cancel' ? 'Отмена · ' : ''}{when(inv)}</p>
         </div>
-        <span style={{ color: 'var(--outline)' }}>⌄</span>
+        {others.length > 0 && <AvatarStack people={others} max={3} size={22} />}
       </button>
     )
   }
@@ -58,6 +62,12 @@ function Card({ inv, events, me, open, onOpen, ...p }: Omit<Props, 'invites' | '
         <h3>{inv.subject}</h3>
         <p className="meta">{inv.sender_name || inv.sender} · {when(inv)}{inv.location ? ` · ${inv.location}` : ''}</p>
       </div>
+      <div className="card-row">
+        {inv.category && <span className="cat-pill" style={{ background: `${inv.category_color}22`, color: inv.category_color ?? undefined, borderColor: `${inv.category_color}55` }}
+          title={inv.category_reason ?? ''}>{inv.category}</span>}
+        <AvatarStack people={[...inv.required, ...inv.optional].filter(x => x.email !== me)} max={5} size={22} />
+        {inv.kind === 'request' && inv.calendar_id && <button className="link" onClick={() => p.onOpen(inv)}>Подробнее</button>}
+      </div>
       {inv.kind === 'cancel' ? <span className="pill neutral">Встреча отменена</span>
         : advice.kind === 'decline' ? <span className="pill bad">{advice.text.split(' — ')[0]}</span>
         : conflicts.length ? <span className="pill bad">Пересекается: {conflicts.map(c => c.subject).join(', ')}</span>
@@ -66,10 +76,11 @@ function Card({ inv, events, me, open, onOpen, ...p }: Omit<Props, 'invites' | '
       {busyOthers.length > 0 && (
         <div className="people">Заняты: {busyOthers.map(a => <span key={a.email} className="busy">{a.email.split('@')[0]} </span>)}</div>
       )}
-      <div className={`hint${advice.kind === 'accept' ? ' plain' : ''}`}>
+      <div className={`hint${(dec ? dec.answer : advice.kind) === 'accept' ? ' plain' : ''}`}>
         <Spark />
-        <span>Ассистент: {advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
+        <span>Ассистент: {dec ? dec.reason : advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
       </div>
+      {inv.auto_error && <div className="hint bad">Авто-ответ не отправлен: {inv.auto_error}</div>}
       {declining ? (
         <div className="reply">
           <textarea autoFocus rows={3} placeholder="Комментарий организатору (необязательно)" value={message}
@@ -84,6 +95,17 @@ function Card({ inv, events, me, open, onOpen, ...p }: Omit<Props, 'invites' | '
       <div className="acts">
         {inv.kind === 'cancel' ? (
           <button className="main" onClick={() => p.onHide(inv)}>Понятно</button>
+        ) : dec ? (
+          <>
+            {dec.answer !== 'decline' && <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>}
+            {dec.answer !== 'accept' && <button disabled={busy} onClick={() => send('accept')}>Принять</button>}
+            <button className={`main${dec.answer === 'decline' ? ' danger' : ''}`} disabled={busy}
+              onClick={() => send(dec.answer, dec.message || undefined, dec.proposed)}
+              title={dec.message ? `Комментарий: ${dec.message}` : ''}>
+              {busy ? 'Отправляю…' : dec.proposed ? `Предложить ${shortDay(new Date(dec.proposed.start))}, ${range(new Date(dec.proposed.start), new Date(dec.proposed.end))}`
+                : { accept: 'Принять', tentative: 'Под вопросом', decline: 'Отклонить' }[dec.answer]}
+            </button>
+          </>
         ) : advice.kind === 'accept' ? (
           <>
             <button disabled={busy} onClick={() => setDeclining(true)}>Отклонить</button>
@@ -111,6 +133,8 @@ export function Invites({ invites, onRefresh, ...p }: Props) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
   const isOpen = (i: Invite, idx: number) => expanded.has(i.id) || (expanded.size === 0 && idx < 2)
   const fresh = open.filter(i => i.status === 'new').length
+  const dayAgo = Date.now() - 2 * 86400_000
+  const auto = invites.filter(i => i.answered?.by === 'auto' && Date.parse(i.answered.at) > dayAgo)
   return (
     <aside className="insp">
       <div className="head">
@@ -120,8 +144,20 @@ export function Invites({ invites, onRefresh, ...p }: Props) {
       {open.length === 0 && <div className="empty">Новых приглашений нет.<br />Ассистент проверяет почту в фоне.</div>}
       {open.map((inv, idx) => (
         <Card key={inv.id} inv={inv} {...p} open={isOpen(inv, idx)}
-          onOpen={() => setExpanded(new Set([...(expanded.size ? expanded : new Set(open.slice(0, 2).map(i => i.id))), inv.id]))} />
+          onExpand={() => setExpanded(new Set([...(expanded.size ? expanded : new Set(open.slice(0, 2).map(i => i.id))), inv.id]))} />
       ))}
+      {auto.length > 0 && (
+        <details className="auto-done">
+          <summary>Ассистент ответил сам · {auto.length}</summary>
+          {auto.map(i => (
+            <button key={i.id} className="auto-row" onClick={() => p.onOpen(i)}>
+              <i className="cdot" style={{ background: i.category_color ?? 'var(--outline)' }} />
+              <span><b>{i.subject}</b><small>{{ accept: 'принято', tentative: 'под вопросом', decline: 'отклонено' }[i.answered!.answer]}
+                {i.answered?.proposed_start ? ', предложено другое время' : ''} · {i.category}</small></span>
+            </button>
+          ))}
+        </details>
+      )}
     </aside>
   )
 }

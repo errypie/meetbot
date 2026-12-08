@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from meetbot import categories as cats  # noqa: E402
 from meetbot.app import Handler  # noqa: E402
 from meetbot.db import Database  # noqa: E402
 from meetbot.fake import ME, FakeCalendar  # noqa: E402
@@ -238,6 +239,133 @@ class Api(unittest.TestCase):
         self.assertEqual(headers["Access-Control-Allow-Origin"], "http://localhost:5173")
 
 
+    def test_event_description_like_outlook(self):
+        _, data, _ = self.call("GET", "/api/events")
+        rel = next(e for e in data["events"] if "релиза" in e["subject"])
+        self.assertEqual(rel["category"], "Релизы и ПСИ")
+        self.assertRegex(rel["color"], r"^#[0-9a-f]{6}$")
+        q = "/api/event?id=" + urllib.request.quote(rel["id"])
+        _, ev, _ = self.call("GET", q)
+        self.assertNotIn("body_html", ev)
+        self.assertNotIn("inline", ev)
+        self.assertIn("data:image/png;base64,", ev["doc"])      # баннер из вложения подставлен
+        self.assertNotIn("cid:", ev["doc"])
+        self.assertNotIn("tracker.example.com", ev["doc"])      # картинка из интернета скрыта
+        self.assertEqual(ev["blocked"], 1)
+        self.assertIn("Content-Security-Policy", ev["doc"])
+        _, remote, _ = self.call("GET", q + "&remote=1")
+        self.assertIn("tracker.example.com", remote["doc"])
+        self.assertEqual(remote["blocked"], 0)
+        # длинный список участников с разными ответами
+        leaders = next(e for e in data["events"] if "лидеров" in e["subject"])
+        _, big, _ = self.call("GET", "/api/event?id=" + urllib.request.quote(leaders["id"]))
+        self.assertGreater(len(big["required"]) + len(big["optional"]), 30)
+        self.assertGreater(len({p["response"] for p in big["required"] + big["optional"]}), 2)
+        self.assertEqual(big["category"], "Общебанковское")
+
+    def test_photo(self):
+        req = urllib.request.Request(self.base + "/api/photo?email=petrova.av@sigma.example.ru")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.headers["Content-Type"], "image/png")
+            self.assertIn("sandbox", r.headers["Content-Security-Policy"])
+            self.assertTrue(r.read().startswith(b"\x89PNG"))
+        self.assertEqual(self.call("GET", "/api/photo?email=morozov.pa@sigma.example.ru")[0], 204)
+        self.assertEqual(self.call("GET", "/api/photo?email=not-an-email")[0], 400)
+
+    def test_categories_api(self):
+        status, data, _ = self.call("GET", "/api/categories")
+        self.assertEqual(status, 200)
+        original = data["categories"]
+        self.assertTrue(any(c["name"] == "Общебанковское" for c in original))
+        try:
+            bad = [dict(original[0], color="red")]
+            self.assertEqual(self.call("PUT", "/api/categories", {"categories": bad})[0], 400)
+            dup = [original[0], dict(original[0])]
+            self.assertEqual(self.call("PUT", "/api/categories", {"categories": dup})[0], 400)
+            new = original + [{"name": "Омега", "color": "#00A3A3", "organizers": "@omega.example.ru", "words": "",
+                               "when_busy": "propose"}]
+            status, saved, _ = self.call("PUT", "/api/categories", {"categories": new})
+            self.assertEqual(status, 200)
+            omega = saved["categories"][-1]
+            self.assertEqual((omega["color"], omega["organizers"], omega["mode"]), ("#00a3a3", ["@omega.example.ru"], "suggest"))
+            status, t, _ = self.call("POST", "/api/invites/triage")
+            self.assertEqual(status, 200)
+            _, inv, _ = self.call("GET", "/api/invites")
+            sync = next(i for i in inv["invites"] if "Омегой" in i["subject"])
+            self.assertEqual(sync["category"], "Омега")
+            self.assertEqual(sync["category_reason"], "организатор @omega.example.ru")
+        finally:
+            self.call("PUT", "/api/categories", {"categories": original})
+            self.call("POST", "/api/invites/triage")
+
+
+class CategoriesTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeCalendar()
+        self.worker = Worker(Database(os.path.join(tempfile.mkdtemp(), "meet.db")), lambda: self.fake)
+
+    def test_rules_order_and_reasons(self):
+        c = cats.clean(cats.DEFAULT_CATEGORIES)
+        self.assertEqual(cats.classify(c, {"subject": "Квартал", "categories": ["общебанковское"]})[1],
+                         "категория Outlook «Общебанковское»")
+        self.assertEqual(cats.classify(c, {"subject": "Разбор INC-1"})[0]["name"], "Инциденты")
+        self.assertEqual(cats.classify(c, {"subject": "Обед", "body": "по желанию"})[0]["name"], "Необязательные")
+        self.assertIsNone(cats.classify(c, {"subject": "Синк"})[0])
+        with self.assertRaises(ValueError):
+            cats.clean([{"name": "x", "organizers": ["не адрес"]}])
+        with self.assertRaises(ValueError):
+            cats.clean([{"name": "x", "when_busy": "explode"}])
+
+    def test_decisions(self):
+        cat = cats.clean([{"name": "A", "when_free": "accept", "when_busy": "propose", "message": "Занят"}])[0]
+        slot = {"start": "2030-01-01T10:00:00+00:00", "end": "2030-01-01T11:00:00+00:00"}
+        self.assertEqual(cats.decide(cat, False, None)["answer"], "accept")
+        self.assertEqual(cats.decide(cat, False, None)["message"], "")
+        busy = cats.decide(cat, True, slot)
+        self.assertEqual((busy["answer"], busy["proposed"], busy["message"]), ("decline", slot, "Занят"))
+        self.assertIsNone(cats.decide(cat, True, slot, allow_new_time=False)["proposed"])
+        self.assertIsNone(cats.decide(cats.clean([{"name": "B"}])[0], True, slot))
+
+    def test_llm_fallback_parse(self):
+        c = cats.clean(cats.DEFAULT_CATEGORIES)
+        self.assertIn("Релизы и ПСИ", cats.llm_prompt(c, {"subject": "x"}))
+        self.assertEqual(cats.parse_llm('ответ: {"category": "инциденты"}', c)["name"], "Инциденты")
+        self.assertIsNone(cats.parse_llm('{"category": "none"}', c))
+        self.assertIsNone(cats.parse_llm('{"category": "Общебанковское"}', c))  # без описания модель её не выбирает
+
+    def test_auto_reply_proposes_common_slot_when_busy(self):
+        w = self.worker
+        w.save_categories([{"name": "Омега", "organizers": ["@omega.example.ru"], "when_free": "accept",
+                            "when_busy": "propose", "mode": "auto", "message": "Это время занято"}])
+        w.poll_once()
+        inv = next(i for i in w.db.invites() if "Омегой" in i["subject"])
+        # «Синк с Омегой» в 10:00 накладывается на ежедневный стендап — время занято
+        self.assertEqual(inv["status"], "done")
+        self.assertEqual(inv["answered"]["by"], "auto")
+        self.assertEqual(inv["answered"]["answer"], "decline")
+        self.assertEqual(inv["answered"]["message"], "Это время занято")
+        sent = self.fake.sent[-1]
+        self.assertEqual(sent["answer"], "decline")
+        self.assertIsNotNone(sent["proposed_start"])
+        self.assertGreaterEqual(parse_iso(sent["proposed_start"]), datetime.now(timezone.utc))
+        # другие приглашения без категории не тронуты
+        self.assertTrue(all(i["status"] != "done" for i in w.db.invites() if "Омегой" not in i["subject"]))
+
+    def test_auto_reply_switch_and_suggest_mode(self):
+        w = self.worker
+        w.save_categories([{"name": "Инциденты", "words": ["INC-"], "when_free": "accept", "mode": "auto"}])
+        w.db.save_settings({"auto_reply": False})
+        w.poll_once()
+        inc = next(i for i in w.db.invites() if "INC-" in i["subject"])
+        self.assertNotEqual(inc["status"], "done")
+        self.assertEqual(inc["decision"]["answer"], "accept")
+        self.assertTrue(inc["decision"]["auto"])
+        self.assertEqual(self.fake.sent, [])
+        w.db.save_settings({"auto_reply": True})
+        self.assertEqual(w.triage_all(), {"updated": 4, "sent": 1})
+        self.assertEqual(w.db.invite(inc["id"])["answered"]["by"], "auto")
+
+
 class SlotsTest(unittest.TestCase):
     def test_skips_busy_and_weekend(self):
         tz = datetime.now().astimezone().tzinfo
@@ -283,6 +411,31 @@ class ExchangeReplyTest(unittest.TestCase):
         from meetbot.exchange import CalendarError
         with self.assertRaises(CalendarError):
             cal.respond("gone", "gone-too", "decline")
+
+
+class PhotoServiceTest(unittest.TestCase):
+    def test_parse_and_payload(self):
+        import base64
+
+        from exchangelib.util import xml_to_str
+
+        from meetbot.exchange import _photo_service
+        svc_cls = _photo_service()
+        svc = svc_cls.__new__(svc_cls)
+        payload = xml_to_str(svc.get_payload("a@b.ru", "HR96x96"))
+        self.assertIn("GetUserPhoto", payload)
+        self.assertIn("a@b.ru", payload)
+        body = ('<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
+                '<GetUserPhotoResponse ResponseClass="Success" xmlns="http://schemas.microsoft.com/exchange/services/2006/messages">'
+                '<ResponseCode>NoError</ResponseCode><HasChanged>true</HasChanged><PictureData>{}</PictureData>'
+                '</GetUserPhotoResponse></s:Body></s:Envelope>').format(base64.b64encode(b"\xff\xd8\xffjpeg").decode())
+
+        class Resp:
+            def iter_content(self):
+                return iter([body.encode()])
+        _, soap = svc._get_soap_parts(Resp())
+        out = [svc._elem_to_obj(e) for e in svc._get_elements_in_response(svc._get_soap_messages(soap))]
+        self.assertEqual(out, [b"\xff\xd8\xffjpeg"])
 
 
 class WorkHoursTest(unittest.TestCase):

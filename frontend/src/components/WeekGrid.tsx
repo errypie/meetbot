@@ -12,6 +12,8 @@ interface Props {
   now: Date
   suggest: [number, number] | null
   onEvent: (e: CalEvent) => void
+  /** Встреча, открытая в панели справа */
+  selected?: string | null
   onSuggest: (start: number, end: number) => void
 }
 
@@ -38,7 +40,7 @@ function layout<T>(items: T[], span: (x: T) => [number, number]): Placed<T>[] {
   return out
 }
 
-export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onSuggest }: Props) {
+export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent, onSuggest, selected }: Props) {
   const [h0, h1] = hours
   const cols = `56px repeat(${days.length}, minmax(0, 1fr))`
   const y = (t: number, ds: number) => ((t - ds) / MIN / 60 - h0) * HOUR
@@ -105,16 +107,19 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
                 const mini = h < 30
                 const cls = ['ev',
                   isBank(e) ? 'bank' : isPending(e) ? 'pending' : e.free_busy === 'Free' ? 'free-ev' : e.free_busy === 'Tentative' ? 'tent' : '',
-                  mini ? 'mini' : '', e.cancelled ? 'cancelled' : ''].join(' ')
+                  mini ? 'mini' : '', e.cancelled ? 'cancelled' : '', selected && e.id === selected ? 'sel' : ''].join(' ')
+                // цвет категории: полоса слева и лёгкая заливка, как категории в Outlook
+                const paint = e.color && !isBank(e) && !isPending(e)
+                  ? { borderLeftColor: e.color, background: e.free_busy === 'Tentative' ? undefined : `${e.color}24` } : {}
                 const w = 100 / lanes
                 const start = new Date(Date.parse(e.start)), end = new Date(Date.parse(e.end))
                 return (
                   <button key={(e.id ?? '') + e.start} className={cls} onClick={() => onEvent(e)}
                     title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}`}
-                    style={{ top, height: h, left: `calc(${lane * w}% + 4px)`, width: `calc(${w}% - ${lanes > 1 ? 6 : 8}px - ${other.length ? 8 : 0}px)` }}>
+                    style={{ ...paint, top, height: h, left: `calc(${lane * w}% + 4px)`, width: `calc(${w}% - ${lanes > 1 ? 6 : 8}px - ${other.length ? 8 : 0}px)` }}>
                     <b>{e.subject || '(без темы)'}</b>
                     {h > 44 && <small>{range(start, end)}{e.location ? ` · ${e.location}` : ''}</small>}
-                    {isBank(e) && h > 70 && <><br /><span className="tag">Общебанковское</span></>}
+                    {h > 70 && (isBank(e) || e.category) && <><br /><span className="tag">{isBank(e) ? 'Общебанковское' : e.category}</span></>}
                   </button>
                 )
               })}

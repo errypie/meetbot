@@ -5,9 +5,12 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import random
+import struct
 import threading
+import zlib
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, List, Optional, Sequence
 
@@ -67,6 +70,13 @@ INVITES = [
     (4, "09:00", 30, "Завтрак с командой", "morozov.pa@sigma.example.ru", [0, 1, 2, 3, 5],
      "Неформальная встреча. По желанию."),
 ]
+# Большая встреча: длинный список участников с разными ответами, как у квартальных встреч в Outlook
+CROWD_FIRST = ["Алексей", "Мария", "Ольга", "Сергей", "Дарья", "Никита", "Ирина", "Павел", "Юлия", "Артём"]
+CROWD_LAST = ["Орлов", "Белова", "Зайцев", "Крылова", "Соколов", "Лебедева", "Новиков", "Фёдорова"]
+CROWD = [("{}.{}@sigma.example.ru".format(["ao", "mb", "oz", "sk", "ds", "nl", "in", "pf", "yu", "ag"][i % 10], i),
+          "{} {}".format(CROWD_LAST[i % len(CROWD_LAST)], CROWD_FIRST[i % len(CROWD_FIRST)])) for i in range(38)]
+PHOTOS = {"petrova.av@sigma.example.ru": (0xe8, 0x8f, 0x6b), "volkova.ns@omega.example.ru": (0x6b, 0x9b, 0xe8),
+          "smirnov.da@sigma.example.ru": (0x5f, 0xb8, 0x8a), ME: (0xb0, 0x8c, 0xe0)}
 EXTRA_INVITES = [
     (5, "14:00", 60, "Оценка сторей к релизу 15.01", "petrova.av@sigma.example.ru", [0, 1, 2],
      "Оценим PAY-1201..PAY-1215. Список сторей в Jira, фильтр «Релиз 15.01»."),
@@ -129,7 +139,7 @@ class FakeCalendar:
                             "organizer": inv["organizer"], "organizer_name": inv["organizer_name"],
                             "my_response": answer, "free_busy": "Busy" if answer == "Accept" else "Tentative",
                             "cancelled": False, "is_meeting": True, "type": "Single", "recurring": False,
-                            "categories": [], "private": False,
+                            "categories": inv.get("categories") or [], "private": False,
                             "_people": [p["email"] for p in inv["required"] + inv["optional"]]})
         out.extend(dict(e) for e in created)
         return [e for e in out if _hit(e, start, end)]
@@ -152,12 +162,35 @@ class FakeCalendar:
     def event(self, event_id: str) -> dict:
         when = self.now()
         for e in self._all_events(when - timedelta(days=60), when + timedelta(days=60)):
-            if e["id"] == event_id:
+            if e["id"] == event_id and not event_id.startswith("fake-cal-"):  # приглашения — ниже, с их текстом
                 out = {k: v for k, v in e.items() if not k.startswith("_")}
-                out.update(body="Повестка: статус задач, риски, договорённости.",
-                           required=[{"email": p, "name": NAMES.get(p, p), "response": "Accept"} for p in e.get("_people", ())],
-                           optional=[], rooms=[], series_id="fake-series-" + event_id.split("-")[2]
-                           if e["recurring"] else None)
+                required = [{"email": p, "name": NAMES.get(p, p), "response": "Accept"} for p in e.get("_people", ())]
+                optional: List[dict] = []
+                body, body_html, inline = "Повестка: статус задач, риски, договорённости.", "", {}
+                if "лидеров" in e["subject"] or "Планирование" in e["subject"]:
+                    rnd = random.Random(_seed(event_id))
+                    crowd = CROWD if "лидеров" in e["subject"] else CROWD[:9]
+                    answers = ["Accept"] * 6 + ["Tentative", "Decline", "NoResponseReceived", "NoResponseReceived"]
+                    people = [{"email": a, "name": n, "response": rnd.choice(answers)} for a, n in crowd]
+                    required += people[: len(people) * 2 // 3]
+                    optional = people[len(people) * 2 // 3:]
+                if "релиза" in e["subject"] or "лидеров" in e["subject"]:
+                    body_html, inline = RELEASE_HTML if "релиза" in e["subject"] else LEADERS_HTML, {"banner@meetbot": _banner_png()}
+                    body = ""
+                out.update(body=body, body_html=body_html, inline=inline, required=required, optional=optional, rooms=[],
+                           series_id="fake-series-" + event_id.split("-")[2] if e["recurring"] else None)
+                return out
+        for inv in self._invite_list():
+            if inv["calendar_id"] == event_id:
+                out = {k: v for k, v in inv.items() if k in ("subject", "start", "end", "all_day", "location", "organizer",
+                                                            "organizer_name", "recurring", "categories")}
+                with self._lock:
+                    my = self._answers.get(event_id, "NoResponseReceived")
+                out.update(id=event_id, my_response=my, free_busy="Busy" if my == "Accept" else "Tentative",
+                           cancelled=False, is_meeting=True, type="Single", private=False, body=inv["body"],
+                           body_html=DEMO_HTML if "Демо" in inv["subject"] else "",
+                           inline={"banner@meetbot": _banner_png()} if "Демо" in inv["subject"] else {},
+                           required=inv["required"], optional=inv["optional"], rooms=[], series_id=None)
                 return out
         raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
 
@@ -176,7 +209,7 @@ class FakeCalendar:
                 "calendar_id": "fake-cal-{}".format(idx), "my_response": "NoResponseReceived", "allow_new_time": True,
                 "required": [{"email": ME, "name": NAMES[ME], "response": ""}] +
                             [{"email": PEOPLE[i][0], "name": PEOPLE[i][1], "response": ""} for i in people],
-                "optional": [], "recurring": False}
+                "optional": [], "recurring": False, "categories": []}
 
     def _invite_list(self) -> List[dict]:
         base = [self._invite(i, spec, self.now() - timedelta(hours=6 - i)) for i, spec in enumerate(INVITES, 1)]
@@ -215,6 +248,10 @@ class FakeCalendar:
             self._created.append(event)
             self.sent.append({"to": list(required) + list(optional) + ([room] if room else []), "subject": subject})
         return {k: v for k, v in event.items() if not k.startswith("_")}
+
+    def photo(self, email: str) -> Optional[tuple]:
+        color = PHOTOS.get(email.lower())
+        return (_avatar_png(color), "image/png") if color else None
 
     # --- другие люди -----------------------------------------------------------
     def free_busy(self, emails: Sequence[str], start: datetime, end: datetime) -> Dict[str, dict]:
@@ -279,3 +316,62 @@ def _block(e: dict) -> dict:
 
 def _hit(e: dict, start: datetime, end: datetime) -> bool:
     return overlaps(e, start, end)
+
+
+# --- описания встреч в духе Outlook: баннер из вложения, таблица, картинка из интернета ----------------------
+_STYLE = """<style>
+.hdr { background: #21a038; color: #fff; padding: 16px 22px; border-radius: 8px 8px 0 0; font: 600 18px Segoe UI, Arial }
+.box { border: 1px solid #e1e1e1; border-top: 0; border-radius: 0 0 8px 8px; padding: 16px 22px }
+table.t { border-collapse: collapse; width: 100%; margin: 10px 0 }
+table.t td, table.t th { border: 1px solid #e1e1e1; padding: 6px 10px; text-align: left }
+table.t th { background: #f5f5f5 }
+.ok { color: #107c10; font-weight: 600 } .warn { color: #c50f1f; font-weight: 600 }
+</style>"""
+RELEASE_HTML = _STYLE + """<div class="hdr">Приёмка релиза 24.12 · ПСИ</div>
+<div class="box"><img src="cid:banner@meetbot" alt="Платёжный шлюз" width="560">
+<p>Коллеги, добрый день! На приёмке пройдём по чек-листу ПСИ и решим, выкатываем ли релиз.</p>
+<table class="t"><tr><th>Компонент</th><th>Версия</th><th>Статус</th></tr>
+<tr><td>Платёжный шлюз</td><td>2.14.0</td><td class="ok">готов</td></tr>
+<tr><td>Антифрод</td><td>1.9.3</td><td class="warn">замечания</td></tr>
+<tr><td>Личный кабинет</td><td>5.2.1</td><td class="ok">готов</td></tr></table>
+<p>Отчёт ПСИ: <a href="https://wiki.example.com/psi/24-12">wiki.example.com/psi/24-12</a></p>
+<p><img src="https://tracker.example.com/pixel.gif" width="1" height="1"> <b>Подключиться к собранию Teams</b><br>
+<a href="https://teams.example.com/l/meetup-join/19%3ameeting">Нажмите здесь, чтобы присоединиться</a></p></div>"""
+LEADERS_HTML = _STYLE + """<div class="hdr" style="background:#5b2bb5">Встреча лидеров · итоги квартала</div>
+<div class="box"><img src="cid:banner@meetbot" width="560"><ol><li>Итоги квартала — председатель правления</li>
+<li>Стратегия 2027 — блок технологий</li><li>Вопросы из зала</li></ol>
+<p style="color:#605e5c">Трансляция для регионов: <a href="https://video.example.com/live">video.example.com/live</a></p></div>"""
+DEMO_HTML = _STYLE + """<div class="hdr" style="background:#0f6cbd">Демо «Быстрые переводы»</div>
+<div class="box"><img src="cid:banner@meetbot" width="560"><p>Покажем <b>PAY-1182</b> и <b>PAY-1190</b> перед релизом.</p>
+<p><img src="https://cdn.example.com/demo/screen.png" width="320"></p></div>"""
+
+
+def _png(width: int, height: int, pixel) -> bytes:
+    rows = b"".join(b"\x00" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+_BANNER = None
+
+
+def _banner_png() -> str:
+    """Баннер описания встречи: зелёная волна, как картинка из письма Outlook."""
+    global _BANNER
+    if _BANNER is None:
+        def px(x, y):
+            wave = 40 + int(18 * ((x / 37.0) % 2 - 1) ** 2 * 2)
+            return (0x21, 0xa0, 0x38) if y > wave else (0xe9, 0xf7, 0xec) if (x // 24 + y // 24) % 2 else (0xd3, 0xef, 0xda)
+        _BANNER = "data:image/png;base64," + base64.b64encode(_png(560, 90, px)).decode()
+    return _BANNER
+
+
+def _avatar_png(color) -> bytes:
+    """Портрет-заглушка 96×96: силуэт на цветном фоне."""
+    def px(x, y):
+        head = (x - 48) ** 2 + (y - 38) ** 2 < 18 ** 2
+        body = (x - 48) ** 2 / 34 ** 2 + (y - 100) ** 2 / 36 ** 2 < 1
+        return (0xf5, 0xf5, 0xf7) if head or body else color
+    return _png(96, 96, px)

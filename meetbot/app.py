@@ -213,7 +213,41 @@ class Handler(BaseHTTPRequestHandler):
         event_id = self.query().get("id")
         if not event_id:
             raise ApiError(400, "Нужен параметр id", "missing_id")
-        self._json(self.worker.event(event_id))
+        self._json(self.worker.event(event_id, self.query().get("remote") == "1"))
+
+    @route("GET", "/api/photo")
+    def photo(self):
+        email = self.query().get("email") or ""
+        found = self.worker.photo(email)
+        if not found:  # 204, а не 404: браузер не пишет ошибку в консоль, картинка просто не грузится
+            self.send_response(204)
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self._cors()
+            self.end_headers()
+            return
+        data, ctype = found
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(data)
+
+    # --- категории -----------------------------------------------------------------
+    @route("GET", "/api/categories")
+    def categories(self):
+        self._json({"categories": self.worker.categories()})
+
+    @route("PUT", "/api/categories")
+    def put_categories(self):
+        self._json({"categories": self.worker.save_categories(self.body().get("categories"))})
+
+    @route("POST", "/api/invites/triage")
+    def triage_all(self):
+        self._json(self.worker.triage_all())
 
     # --- приглашения -------------------------------------------------------------
     @route("GET", "/api/invites")

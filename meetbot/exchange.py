@@ -18,6 +18,8 @@ from . import workhours
 from .slots import local_tz
 
 SERVER_RE = re.compile(r"[a-zA-Z0-9.-]+")
+INLINE_IMAGE_BYTES = 2 * 1024 * 1024
+PHOTO_TYPES = ("image/jpeg", "image/png", "image/gif")
 
 
 class CalendarError(RuntimeError):
@@ -63,12 +65,25 @@ class ExchangeCalendar:
         if item is None:
             raise CalendarError("Встреча не найдена: возможно, её удалили в Outlook")
         out = _event_dict(item)
-        out.update(body=_text_body(item), required=_attendees(item.required_attendees),
+        out.update(body=_text_body(item), body_html=_html_body(item), inline=_inline_images(item),
+                   required=_attendees(item.required_attendees),
                    optional=_attendees(item.optional_attendees), rooms=_attendees(item.resources), series_id=None)
         if out["type"] in ("Occurrence", "Exception"):
             master = item.recurring_master()
             out["series_id"] = master.id if master else None
         return out
+
+    def photo(self, email: str) -> Optional[tuple]:
+        """Фото человека из Exchange (GetUserPhoto, Exchange 2013+): (байты, тип) или None, если фото нет."""
+        try:
+            data = _photo_service()(account=self.account).call(email=email, size="HR96x96")
+        except Exception:  # noqa: BLE001 — нет фото, старый Exchange или сбой: показываем инициалы
+            return None
+        if not data:
+            return None
+        kind = ("image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/gif" if data[:4] == b"GIF8"
+                else "image/jpeg" if data[:3] == b"\xff\xd8\xff" else "")
+        return (data, kind) if kind else None
 
     # --- приглашения из входящих -------------------------------------------
     def invites(self, since: datetime, limit: int = 200) -> List[dict]:
@@ -237,7 +252,8 @@ def _invite_dict(item) -> dict:
                    allow_new_time=item.allow_new_time_proposal is not False,
                    required=_attendees(getattr(item, "required_attendees", None)),
                    optional=_attendees(getattr(item, "optional_attendees", None)),
-                   recurring=bool(getattr(item, "recurrence", None)))
+                   recurring=bool(getattr(item, "recurrence", None)),
+                   categories=list(getattr(item, "categories", None) or []))
     return out
 
 
@@ -254,6 +270,73 @@ def _address(mailbox) -> str:
 
 def _text_body(item) -> str:
     return (getattr(item, "text_body", None) or html_to_text(str(item.body or "")))[:20000]
+
+
+def _html_body(item) -> str:
+    from exchangelib import HTMLBody
+    return str(item.body)[:500000] if isinstance(item.body, HTMLBody) else ""
+
+
+def _inline_images(item) -> Dict[str, str]:
+    """Картинки из описания (баннеры, схемы, вставленные скриншоты) как data: — по Content-ID."""
+    import base64
+    from exchangelib.attachments import FileAttachment
+
+    if "cid:" not in str(item.body or ""):
+        return {}
+    out = {}
+    for a in item.attachments or []:
+        ctype = (getattr(a, "content_type", "") or "").lower()
+        if not isinstance(a, FileAttachment) or not a.content_id or not ctype.startswith("image/") or "svg" in ctype \
+                or (a.size or 0) > INLINE_IMAGE_BYTES:
+            continue
+        try:
+            out[a.content_id.strip("<>")] = "data:{};base64,{}".format(ctype, base64.b64encode(a.content).decode())
+        except Exception:  # noqa: BLE001 — без картинки описание всё равно покажем
+            continue
+    return out
+
+
+_PHOTO_SERVICE = None
+
+
+def _photo_service():
+    """GetUserPhoto в SOAP: в exchangelib его нет, а REST-адрес не пропустит Kerberos-адаптер."""
+    global _PHOTO_SERVICE
+    if _PHOTO_SERVICE is None:
+        import base64
+
+        from exchangelib.services.common import EWSAccountService
+        from exchangelib.util import MNS, add_xml_child, create_element
+        from exchangelib.version import EXCHANGE_2013
+
+        class GetUserPhoto(EWSAccountService):
+            SERVICE_NAME = "GetUserPhoto"
+            supported_from = EXCHANGE_2013
+
+            def call(self, email, size):
+                for x in self._elems_to_objs(self._get_elements(payload=self.get_payload(email, size))):
+                    if isinstance(x, Exception):
+                        raise x
+                    return x
+                return None
+
+            def get_payload(self, email, size):
+                payload = create_element("m:{}".format(self.SERVICE_NAME))
+                add_xml_child(payload, "m:Email", email)
+                add_xml_child(payload, "m:SizeRequested", size)
+                return payload
+
+            @classmethod
+            def _get_elements_in_container(cls, container):
+                return [container]
+
+            def _elem_to_obj(self, elem):
+                data = elem.find("{{{}}}PictureData".format(MNS))
+                return base64.b64decode(data.text) if data is not None and data.text else b""
+
+        _PHOTO_SERVICE = GetUserPhoto
+    return _PHOTO_SERVICE
 
 
 def _py_utc(value):

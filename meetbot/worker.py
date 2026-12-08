@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 
-from . import workhours
+from . import categories as cats_mod, html_view, workhours
 from .db import Database, now_iso
 from .exchange import CalendarError
 from .llm import LLMClient
@@ -17,6 +17,9 @@ OVERLAP = timedelta(minutes=5)   # перекрытие ловит пригла�
 BATCH = 500
 LLM_CHECK_TTL = 5
 MY_HOURS_TTL = 600
+PHOTO_TTL = 24 * 3600
+TRIAGE_LLM_TIMEOUT = 30
+PHOTO_CACHE = 500
 MAX_PEOPLE = 30
 MAX_RANGE_DAYS = 62
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -68,6 +71,8 @@ class Worker:
         self._wake = threading.Event()
         self._llm_cache = (0.0, None)
         self._my_hours = (0.0, None)
+        self._photos: Dict[str, tuple] = {}
+        self._triage_lock = threading.Lock()
         self.started_at = time.time()
         self.status: Dict[str, Optional[str]] = {"last_poll": None, "last_error": None, "last_ok": None}
 
@@ -137,19 +142,134 @@ class Worker:
         except CalendarError as e:
             self.status["last_error"] = str(e)[:500]
             return 0
-        added = sum(1 for inv in found if self.db.add_invite(inv) is not None)
+        new_ids = [iid for iid in (self.db.add_invite(inv) for inv in found) if iid is not None]
         if found:
             self.db.set_state("watermark", max(i["received_at"] for i in found))
         self.status.update(last_error=None, last_ok=now_iso())
-        return added
+        for iid in new_ids:
+            try:
+                self.triage(iid)
+            except Exception as e:  # noqa: BLE001 — разбор не должен ронять опрос
+                self.db.record_service_error("triage", "{}: {}".format(type(e).__name__, e))
+        return len(new_ids)
 
     # --- календарь ----------------------------------------------------------------
     def events(self, start: datetime, end: datetime) -> List[dict]:
         _check_range(start, end)
-        return self._call(lambda src: src.events(start, end))
+        return cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))
 
-    def event(self, event_id: str) -> dict:
-        return self._call(lambda src: src.event(event_id))
+    def event(self, event_id: str, remote_images: bool = False) -> dict:
+        """Встреча целиком. doc — описание в том же виде, что в Outlook, для iframe srcdoc."""
+        out = dict(self._call(lambda src: src.event(event_id)))
+        raw, inline = out.pop("body_html", "") or "", out.pop("inline", None) or {}
+        if raw.strip():
+            out["doc"], out["blocked"] = html_view.render(raw, {k.lower(): v for k, v in inline.items()}, remote_images)
+        elif (out.get("body") or "").strip():
+            out["doc"], out["blocked"] = html_view.text_document(out["body"]), 0
+        else:
+            out["doc"], out["blocked"] = None, 0
+        cats_mod.paint(self.categories(), [out])
+        return out
+
+    # --- категории ---------------------------------------------------------------
+    def categories(self) -> List[dict]:
+        saved = self.db.get_state("categories")
+        return cats_mod.clean(saved) if isinstance(saved, list) else cats_mod.clean(cats_mod.DEFAULT_CATEGORIES)
+
+    def save_categories(self, raw) -> List[dict]:
+        cleaned = cats_mod.clean(raw)
+        self.db.set_state("categories", cleaned)
+        return cleaned
+
+    def triage(self, iid: int, allow_auto: bool = True) -> Optional[dict]:
+        """Категория приглашения и решение по её правилам; в авто-режиме ответ уходит сразу."""
+        with self._triage_lock:
+            inv = self.db.invite(iid)
+            if inv is None or inv["kind"] != "request" or not inv.get("start"):
+                return inv
+            cats = self.categories()
+            cat, why = cats_mod.classify(cats, inv)
+            if cat is None:
+                prompt = cats_mod.llm_prompt(cats, inv)
+                if prompt:
+                    try:
+                        llm = LLMClient.from_settings(self.db.settings(), timeout=TRIAGE_LLM_TIMEOUT)
+                        cat = cats_mod.parse_llm(llm.complete(prompt), cats)
+                        why = "так решила модель" if cat else ""
+                    except Exception as e:  # noqa: BLE001 — без модели остаёмся без категории
+                        self.db.record_service_error("llm", "{}: {}".format(type(e).__name__, e))
+            decision, slot = None, None
+            if cat:
+                start, end = parse_iso(inv["start"]), parse_iso(inv["end"])
+                try:
+                    mine = self.events(start - timedelta(hours=1), end + timedelta(hours=1))
+                    busy = bool(conflicts(mine, start, end, [inv.get("calendar_id")]))
+                except CalendarError:
+                    busy = None
+                if busy and cat["when_busy"] == "propose":
+                    slot = self._common_slot(inv, end - start)
+                if busy is not None:
+                    decision = cats_mod.decide(cat, busy, slot, inv.get("allow_new_time") is not False)
+            inv = self.db.update_invite(iid, inv["status"], {
+                "category": cat["name"] if cat else None, "category_color": cat["color"] if cat else None,
+                "category_reason": why or None, "decision": decision})
+            s = self.db.settings()
+            if not (allow_auto and decision and decision["auto"] and s.get("auto_reply", True)):
+                return inv
+            if inv.get("answered") or inv.get("my_response") in ("Accept", "Tentative", "Decline") \
+                    or parse_iso(inv["start"]) <= datetime.now(timezone.utc):
+                return inv
+            p = decision["proposed"]
+        try:
+            out = self.respond(iid, decision["answer"], decision["message"],
+                               parse_iso(p["start"]) if p else None, parse_iso(p["end"]) if p else None, by="auto")
+        except (CalendarError, ValueError) as e:
+            return self.db.update_invite(iid, inv["status"], {"auto_error": str(e)[:500]})
+        return out
+
+    def triage_all(self) -> dict:
+        """Заново разобрать необработанные приглашения, например после правки категорий."""
+        n = sent = 0
+        for inv in self.db.invites():
+            if inv["status"] == "done" or inv["kind"] != "request":
+                continue
+            out = self.triage(inv["id"]) or {}
+            n += 1
+            sent += 1 if (out.get("answered") or {}).get("by") == "auto" else 0
+        return {"updated": n, "sent": sent}
+
+    def _common_slot(self, inv: dict, duration: timedelta) -> Optional[dict]:
+        """Ближайшее окно, когда свободны все участники; если их занятость недоступна — моё свободное окно."""
+        me = self._call(lambda src: src.me()).lower()
+        people = [p["email"] for p in inv.get("required", []) + inv.get("optional", [])
+                  if p.get("email") and p["email"].lower() != me and not p["email"].lower().startswith("room-")]
+        if inv.get("organizer") and inv["organizer"].lower() != me and inv["organizer"] not in people:
+            people.append(inv["organizer"])
+        start = parse_iso(inv["start"])
+        minutes = max(5, min(8 * 60, int(duration.total_seconds() // 60)))
+        try:
+            found = self.find_slots(people[:MAX_PEOPLE - 1], minutes, start - timedelta(hours=12), count=1)["slots"]
+        except (CalendarError, ValueError):
+            found = []
+        return found[0] if found else None
+
+    # --- фото ----------------------------------------------------------------------
+    def photo(self, email: str) -> Optional[tuple]:
+        """Фото из Exchange (байты, тип) или None; кэш на сутки, отсутствие фото тоже кэшируется."""
+        key = email.strip().lower()
+        if not EMAIL_RE.match(key):
+            raise ValueError("Неверный адрес: {}".format(email))
+        hit = self._photos.get(key)
+        if hit and time.time() - hit[0] < PHOTO_TTL:
+            return hit[1]
+        try:
+            found = self._call(lambda src: src.photo(key))
+        except CalendarError:
+            return None  # сбой связи не кэшируем
+        if len(self._photos) >= PHOTO_CACHE:
+            self._photos.pop(next(iter(self._photos)))
+        self._photos[key] = (time.time(), found)
+        return found
 
     def invites(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[dict]:
         """Приглашения из базы с пересечениями в моём календаре на текущий момент."""
@@ -238,7 +358,7 @@ class Worker:
                     outlook_missing=s["work_hours_source"] == "outlook")
 
     def respond(self, iid: int, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
-                proposed_end: Optional[datetime] = None) -> dict:
+                proposed_end: Optional[datetime] = None, by: str = "me") -> dict:
         """Ответ на приглашение в Exchange; приглашение помечается обработанным."""
         inv = self.db.invite(iid)
         if inv is None:
@@ -265,7 +385,7 @@ class Worker:
                     "proposed_start": proposed_start.astimezone(timezone.utc).isoformat(timespec="seconds")
                     if proposed_start else None,
                     "proposed_end": proposed_end.astimezone(timezone.utc).isoformat(timespec="seconds")
-                    if proposed_end else None}
+                    if proposed_end else None, "by": by}
         return self.db.update_invite(iid, "done", {"my_response": result["my_response"], "answered": answered})
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, attendees: Sequence[str],

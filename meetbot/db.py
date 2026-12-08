@@ -19,7 +19,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "work_start": "09:00",
     "work_end": "18:00",
     "work_days": [0, 1, 2, 3, 4],
-    "work_hours_source": "outlook",  # outlook — рабочее время из Outlook людей; settings — часы выше
+    "work_hours_source": "outlook",
+    "auto_reply": True,  # общий выключатель авто-ответов категорий  # outlook — рабочее время из Outlook людей; settings — часы выше
     "free_slots_count": 5,
     "slot_search_days": 14,
     # модель: giga-proxy по умолчанию, gigacode-serve по выбору

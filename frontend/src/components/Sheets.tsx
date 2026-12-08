@@ -1,81 +1,24 @@
 import { useEffect, useState } from 'react'
-import { api, isBank, type Answer, type CalEvent, type Health, type Invite, type Person, type Settings } from '../api'
-import { WD_SHORT, longDay, range } from '../time'
+import { api, type Health, type Settings } from '../api'
+import { WD_SHORT } from '../time'
+import { Panel } from './Panel'
 
-function Veil({ children, onClose, narrow = true }: { children: React.ReactNode; onClose: () => void; narrow?: boolean }) {
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
-    addEventListener('keydown', esc)
-    return () => removeEventListener('keydown', esc)
-  }, [onClose])
-  return (
-    <div className="veil" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className={`sheet${narrow ? ' narrow' : ''}`} role="dialog">{children}</div>
-    </div>
-  )
-}
-
-const RESP: Record<string, string> = {
-  Accept: 'принял', Decline: 'отклонил', Tentative: 'под вопросом', NoResponseReceived: 'нет ответа', Unknown: 'нет ответа', Organizer: 'организатор',
-}
-
-export function EventSheet({ event, invite, onClose, onPlan, onRespond, onError }: {
-  event: CalEvent; invite?: Invite; onClose: () => void; onPlan: (people: Person[], duration: number, subject: string) => void
-  onRespond: (inv: Invite, answer: Answer) => Promise<unknown>; onError: (e: unknown) => void
-}) {
-  const [busy, setBusy] = useState(false)
-  const answer = (a: Answer) => { if (!invite) return; setBusy(true); onRespond(invite, a).finally(() => setBusy(false)) }
-  const [d, setD] = useState<Awaited<ReturnType<typeof api.event>>>()
-  useEffect(() => { if (event.id) api.event(event.id).then(setD).catch(onError) }, [event.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  const s = new Date(event.start), e = new Date(event.end)
-  const people = [...(d?.required ?? []), ...(d?.optional ?? [])]
-  return (
-    <Veil onClose={onClose}>
-      <section className="ev-detail">
-        <h4>{event.subject || '(без темы)'}{isBank(event) && <span className="pill neutral">Общебанковское</span>}</h4>
-        <p>{longDay(s)}{event.all_day ? ', весь день' : `, ${range(s, e)}`}{event.recurring ? ' · повторяется' : ''}</p>
-        {event.location && <p>🏢 {event.location}</p>}
-        {event.organizer_name && <p>Организатор: {event.organizer_name}</p>}
-        {people.length > 0 && (
-          <p className="people">{people.map((p, i) => (
-            <span key={p.email}>{i ? ', ' : ''}{p.name || p.email}{p.response && RESP[p.response] ? ` (${RESP[p.response]})` : ''}</span>
-          ))}</p>
-        )}
-        {d?.body && <div className="body">{d.body}</div>}
-        {!d && event.id && <p className="loading">Загружаю…</p>}
-      </section>
-      <section className="foot">
-        {invite && <>
-          <button className="btn" disabled={busy} onClick={() => answer('decline')}>Отклонить</button>
-          <button className="btn" disabled={busy} onClick={() => answer('tentative')}>Под вопросом</button>
-          <button className="btn primary" disabled={busy} onClick={() => answer('accept')}>Принять</button>
-          <span className="note" />
-        </>}
-        <button className="btn" onClick={onClose}>Закрыть</button>
-        {people.length > 0 && !invite && (
-          <button className="btn primary" onClick={() => onPlan(people.map(p => ({ email: p.email, name: p.name || p.email })),
-            Math.round((e.getTime() - s.getTime()) / 60000), event.subject)}>Перенести…</button>
-        )}
-      </section>
-    </Veil>
-  )
-}
-
-export function SettingsSheet({ health, onClose, onSaved, onError, toast }: {
+export function SettingsSheet({ health, onClose, onSaved, onError, toast, onCategories }: {
   health: Health | null; onClose: () => void; onSaved: (s: Settings) => void; onError: (e: unknown) => void; toast: (t: string) => void
+  onCategories: () => void
 }) {
   const [s, setS] = useState<Settings>()
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { api.settings().then(setS).catch(onError) }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  if (!s) return <Veil onClose={onClose}><section className="loading">Загружаю настройки…</section></Veil>
+  if (!s) return <Panel title="Настройки" onClose={onClose}><p className="loading">Загружаю настройки…</p></Panel>
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS({ ...s, [k]: v })
   const save = async () => {
     setBusy(true)
     try {
       const { llm_api_key_set: _a, llm_backends: _b, ...rest } = s
       const saved = await api.saveSettings(key ? { ...rest, llm_api_key: key } : rest)
-      onSaved(saved); toast('Настройки сохранены'); onClose()
+      onSaved(saved); toast('Настройки сохранены')
     } catch (e) { onError(e) } finally { setBusy(false) }
   }
   const test = async (what: 'exchange' | 'llm') => {
@@ -95,8 +38,24 @@ export function SettingsSheet({ health, onClose, onSaved, onError, toast }: {
       {help && <div className="help">{help}</div>}
     </div>
   )
+  const foot = (
+    <div className="row">
+      <button className="btn ghost" disabled={busy} onClick={() => test('exchange')}>Проверить Exchange</button>
+      <button className="btn ghost" disabled={busy} onClick={() => test('llm')}>Проверить модель</button>
+      <span className="note" />
+      <button className="btn primary" disabled={busy} onClick={save}>Сохранить</button>
+    </div>
+  )
   return (
-    <Veil onClose={onClose}>
+    <Panel title="Настройки" onClose={onClose} foot={foot} storeKey="meetbot.setMax">
+      <section>
+        <h4>Ответы на приглашения</h4>
+        <button className="toggle" onClick={() => set('auto_reply', !s.auto_reply)}>
+          Авто-ответы по категориям <span className={`sw${s.auto_reply ? ' on' : ''}`}><i /></span>
+        </button>
+        <div className="help">{s.auto_reply ? 'Категории в авто-режиме отвечают сами' : 'Выключено: ассистент только предлагает ответ'} ·{' '}
+          <button className="link" style={{ padding: 0 }} onClick={onCategories}>Настроить категории</button></div>
+      </section>
       <section>
         <h4>Рабочее время</h4>
         <div className="settings-grid">
@@ -145,13 +104,6 @@ export function SettingsSheet({ health, onClose, onSaved, onError, toast }: {
           )}
         </div>
       </section>
-      <section className="foot">
-        <button className="btn ghost" disabled={busy} onClick={() => test('exchange')}>Проверить Exchange</button>
-        <button className="btn ghost" disabled={busy} onClick={() => test('llm')}>Проверить модель</button>
-        <span className="note" />
-        <button className="btn" onClick={onClose}>Отмена</button>
-        <button className="btn primary" disabled={busy} onClick={save}>Сохранить</button>
-      </section>
-    </Veil>
+    </Panel>
   )
 }

@@ -19,10 +19,16 @@ export interface CalEvent {
   recurring: boolean
   categories: string[]
   private: boolean
+  /** Категория meetbot по правилам и её цвет */
+  category?: string | null
+  color?: string | null
 }
 
 export interface EventDetail extends CalEvent {
   body: string
+  /** Описание в виде Outlook для iframe srcdoc; blocked — скрытые картинки из интернета */
+  doc: string | null
+  blocked: number
   required: Person[]
   optional: Person[]
   rooms: Person[]
@@ -75,7 +81,34 @@ export interface Invite {
     message: string | null
     proposed_start: string | null
     proposed_end: string | null
+    by?: 'me' | 'auto'
   } | null
+  category?: string | null
+  category_color?: string | null
+  category_reason?: string | null
+  decision?: Decision | null
+  auto_error?: string
+}
+
+export interface Decision {
+  answer: Answer
+  proposed: Slot | null
+  message: string
+  auto: boolean
+  reason: string
+}
+
+export interface Category {
+  name: string
+  color: string
+  outlook: string[]
+  words: string[]
+  organizers: string[]
+  prompt: string
+  when_free: '' | 'accept' | 'tentative'
+  when_busy: '' | 'tentative' | 'decline' | 'propose'
+  mode: 'suggest' | 'auto'
+  message: string
 }
 
 export type Answer = 'accept' | 'tentative' | 'decline'
@@ -136,6 +169,7 @@ export interface Settings {
   work_end: string
   work_days: number[]
   work_hours_source: 'outlook' | 'settings'
+  auto_reply: boolean
   free_slots_count: number
   slot_search_days: number
   llm_backend: 'proxy' | 'serve'
@@ -199,7 +233,10 @@ export const api = {
   testExchange: () => req<{ ok: boolean; message: string }>('POST', '/api/settings/test'),
   events: (start: Date, end: Date) =>
     req<{ start: string; end: string; events: CalEvent[] }>('GET', `/api/events${q({ start: start.toISOString(), end: end.toISOString() })}`),
-  event: (id: string) => req<EventDetail>('GET', `/api/event${q({ id })}`),
+  event: (id: string, remote = false) => req<EventDetail>('GET', `/api/event${q({ id, remote: remote ? '1' : undefined })}`),
+  categories: () => req<{ categories: Category[] }>('GET', '/api/categories'),
+  saveCategories: (categories: Category[]) => req<{ categories: Category[] }>('PUT', '/api/categories', { categories }),
+  triage: () => req<{ updated: number; sent: number }>('POST', '/api/invites/triage'),
   shared: (email: string, start: Date, end: Date) =>
     req<{ email: string; mode: 'full' | 'busy' | 'none'; error: string | null; events: CalEvent[] }>(
       'GET', `/api/calendars/shared${q({ email, start: start.toISOString(), end: end.toISOString() })}`),
@@ -223,3 +260,5 @@ export const BANK_CATEGORY = 'Общебанковское'
 export const isBank = (e: { categories?: string[] }) => !!e.categories?.includes(BANK_CATEGORY)
 /** Приглашение, на которое я ещё не ответил, — рисуется пунктиром. */
 export const isPending = (e: CalEvent) => e.my_response === 'NoResponseReceived' || e.my_response === 'Unknown'
+
+export const photoUrl = (email: string) => `/api/photo${q({ email: email.toLowerCase() })}`
