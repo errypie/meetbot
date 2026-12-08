@@ -75,6 +75,15 @@ CROWD_FIRST = ["Алексей", "Мария", "Ольга", "Сергей", "Д
 CROWD_LAST = ["Орлов", "Белова", "Зайцев", "Крылова", "Соколов", "Лебедева", "Новиков", "Фёдорова"]
 CROWD = [("{}.{}@sigma.example.ru".format(["ao", "mb", "oz", "sk", "ds", "nl", "in", "pf", "yu", "ag"][i % 10], i),
           "{} {}".format(CROWD_LAST[i % len(CROWD_LAST)], CROWD_FIRST[i % len(CROWD_FIRST)])) for i in range(38)]
+TITLES = {
+    "petrova.av@sigma.example.ru": ("Руководитель команды", "Платежи"),
+    "sidorov.mk@sigma.example.ru": ("Ведущий разработчик", "Платежи"),
+    "kuznetsova.eo@sigma.example.ru": ("Продакт-менеджер", "Переводы"),
+    "smirnov.da@sigma.example.ru": ("Архитектор", "Архитектура"),
+    "volkova.ns@omega.example.ru": ("Аналитик", "Омега · Интеграции"),
+    "morozov.pa@sigma.example.ru": ("Директор направления", "Платежи"),
+}
+CROWD_EMAILS = {e for e, _ in CROWD}
 PHOTOS = {"petrova.av@sigma.example.ru": (0xe8, 0x8f, 0x6b), "volkova.ns@omega.example.ru": (0x6b, 0x9b, 0xe8),
           "smirnov.da@sigma.example.ru": (0x5f, 0xb8, 0x8a), ME: (0xb0, 0x8c, 0xe0)}
 EXTRA_INVITES = [
@@ -249,6 +258,16 @@ class FakeCalendar:
             self.sent.append({"to": list(required) + list(optional) + ([room] if room else []), "subject": subject})
         return {k: v for k, v in event.items() if not k.startswith("_")}
 
+    def search_people(self, query: str, limit: int = 10) -> List[dict]:
+        words = [w for w in query.lower().replace("ё", "е").split() if w]
+        out = []
+        for email, name in PEOPLE + CROWD:
+            hay = (name.lower().replace("ё", "е").split() + [email.lower()])
+            if all(any(h.startswith(w) for h in hay) for w in words):
+                title, dept = TITLES.get(email, ("Специалист", "Розничный бизнес"))
+                out.append({"email": email, "name": name, "title": title, "department": dept})
+        return out[:limit]
+
     def photo(self, email: str) -> Optional[tuple]:
         color = PHOTOS.get(email.lower())
         return (_avatar_png(color), "image/png") if color else None
@@ -262,7 +281,7 @@ class FakeCalendar:
             if email_l == ME:
                 out[email] = {"blocks": [_block(e) for e in mine if e["free_busy"] != "Free"],
                               "working_hours": _work_hours(email_l)}
-            elif email_l in NAMES or email_l.startswith("room-"):
+            elif email_l in NAMES or email_l in CROWD_EMAILS or email_l.startswith("room-"):
                 blocks = [_block(e) for e in mine if email_l in e.get("_people", ())
                           or (e["categories"] == ["Общебанковское"] and not email_l.startswith("room-"))]
                 blocks += self._random_busy(email_l, start, end)

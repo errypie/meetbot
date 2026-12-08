@@ -19,6 +19,7 @@ LLM_CHECK_TTL = 5
 MY_HOURS_TTL = 600
 PHOTO_TTL = 24 * 3600
 TRIAGE_LLM_TIMEOUT = 30
+PEOPLE_LIMIT = 10
 PHOTO_CACHE = 500
 MAX_PEOPLE = 30
 MAX_RANGE_DAYS = 62
@@ -158,7 +159,7 @@ class Worker:
         _check_range(start, end)
         return cats_mod.paint(self.categories(), self._call(lambda src: src.events(start, end)))
 
-    def event(self, event_id: str, remote_images: bool = False) -> dict:
+    def event(self, event_id: str, remote_images: bool = True) -> dict:
         """Встреча целиком. doc — описание в том же виде, что в Outlook, для iframe srcdoc."""
         out = dict(self._call(lambda src: src.event(event_id)))
         raw, inline = out.pop("body_html", "") or "", out.pop("inline", None) or {}
@@ -252,6 +253,16 @@ class Worker:
         except (CalendarError, ValueError):
             found = []
         return found[0] if found else None
+
+    # --- адресная книга -------------------------------------------------------------
+    def search_people(self, query: str) -> List[dict]:
+        query = " ".join((query or "").split())
+        if len(query) < 2:
+            raise ValueError("Введите хотя бы две буквы")
+        if len(query) > 100:
+            raise ValueError("Слишком длинный запрос")
+        me = self._call(lambda src: src.me()).lower()
+        return [p for p in self._call(lambda src: src.search_people(query, PEOPLE_LIMIT)) if p["email"].lower() != me]
 
     # --- фото ----------------------------------------------------------------------
     def photo(self, email: str) -> Optional[tuple]:

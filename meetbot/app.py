@@ -213,7 +213,11 @@ class Handler(BaseHTTPRequestHandler):
         event_id = self.query().get("id")
         if not event_id:
             raise ApiError(400, "Нужен параметр id", "missing_id")
-        self._json(self.worker.event(event_id, self.query().get("remote") == "1"))
+        self._json(self.worker.event(event_id, self.query().get("remote") != "0"))
+
+    @route("GET", "/api/people")
+    def people(self):
+        self._json({"people": self.worker.search_people(self.query().get("q") or "")})
 
     @route("GET", "/api/photo")
     def photo(self):

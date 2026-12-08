@@ -228,8 +228,6 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .ep-text { white-space: pre-wrap; color: var(--on); background: var(--low); border-radius: 8px; padding: 12px 14px; line-height: 1.5 }
 .doc { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; flex: none }
 .doc iframe { display: block; width: 100%; border: 0; background: #fff }
-.doc-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; background: var(--amber-c); color: #6a3b00; font-size: 12px }
-.doc-bar span { flex: 1 }
 
 /* участники: фото, сводка ответов, группы */
 .avatar { position: relative; border-radius: 50%; display: inline-grid; place-items: center; font-weight: 600; flex: none; overflow: hidden; letter-spacing: -.02em }
@@ -353,3 +351,19 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .answered { font-size: 12px; color: var(--on-var) }
 .tl-track .blk.off { background: repeating-linear-gradient(-45deg, rgba(113, 119, 134, .05) 0 4px, rgba(244, 243, 248, .9) 4px 8px); border: 0; color: transparent; top: 0; bottom: 0; border-radius: 0 }
 .tl-name .tz { font-size: 10px; font-weight: 600; color: var(--amber); background: var(--amber-c); border-radius: 4px; padding: 0 4px; flex: none }
+.picker { position: relative; width: 100% }
+.picker input { width: 100%; height: 30px; border-radius: 8px; border: 1px solid var(--primary-c); padding: 0 10px; background: #fff; outline: none; font: inherit }
+.picker-list { position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; width: 320px; max-height: 360px; overflow-y: auto; list-style: none;
+  background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 4px; box-shadow: 0 16px 40px rgba(0, 0, 0, .16), 0 2px 6px rgba(0, 0, 0, .06) }
+.picker-list li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; cursor: pointer }
+.picker-list li.on { background: rgba(216, 226, 255, .6) }
+.picker-list .who { min-width: 0; display: flex; flex-direction: column }
+.picker-list .who b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.picker-list .who small { font-size: 11px; color: var(--on-var); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.picker-list .hint-row { color: var(--outline); cursor: default; font-size: 12px; padding: 8px 10px }
+.add-cal { padding: 4px 8px }
+.cal.add-link { color: var(--primary-c); font-weight: 500; width: 100%; text-align: left }
+.cal .avatar { margin-right: 2px }
+.chip-p.person { padding-left: 4px }
+.chip-p.picking { padding: 0 4px; border-style: solid; width: 260px }
+.chip-p.picking .picker input { border: 0; height: 28px }

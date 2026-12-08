@@ -107,15 +107,43 @@ paths:
       description: |
         id передаётся параметром, потому что в id Exchange бывают `/`, `+` и `=`.
         `doc` — описание в том же виде, что в Outlook: очищенный HTML для `<iframe srcdoc sandbox>`, без скриптов,
-        встроенные картинки (cid:) подставлены из вложений. Картинки из интернета скрыты (`blocked` — сколько),
-        с `remote=1` — показаны.
+        встроенные картинки (cid:) подставлены из вложений. Картинки из интернета показываются сразу;
+        с `remote=0` — скрыты (`blocked` — сколько).
       parameters:
         - {name: id, in: query, required: true, schema: {type: string}}
-        - {name: remote, in: query, schema: {type: string, enum: ["1"]}, description: показать картинки из интернета}
+        - {name: remote, in: query, schema: {type: string, enum: ["0"]}, description: "0 — скрыть картинки из интернета"}
       responses:
         "200":
           description: OK
           content: {application/json: {schema: {$ref: "#/components/schemas/EventDetail"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /api/people:
+    get:
+      tags: [Календарь]
+      summary: Поиск людей в адресной книге
+      description: |
+        По началу фамилии, имени или почты, как подсказки в Outlook (ResolveNames, глобальный список адресов).
+        Не больше 10 человек, без меня. Фото — `GET /api/photo?email=`.
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}, example: петр}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  people:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        email: {type: string}
+                        name: {type: string}
+                        title: {type: string, description: должность}
+                        department: {type: string}
         "400": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
   /api/photo:

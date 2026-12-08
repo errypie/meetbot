@@ -285,10 +285,10 @@ export default function App() {
           onPick={d => { setAnchor(startOfDay(d)); if (view === 'month') setView('week') }}
           onToggleColleague={email => setColleagues(cs => cs.map(c => c.email === email ? { ...c, on: !c.on } : c))}
           onRemoveColleague={email => setColleagues(cs => cs.filter(c => c.email !== email))}
-          onAddColleague={email => {
-            if (colleagues.some(c => c.email === email)) return
-            const name = directory.find(p => p.email === email)?.name ?? email
-            setColleagues(cs => [...cs, { email, name, color: COLORS[cs.length % COLORS.length], on: true }])
+          directory={directory}
+          onAddColleague={({ email, name }) => {
+            if (colleagues.some(c => c.email.toLowerCase() === email.toLowerCase())) return
+            setColleagues(cs => [...cs, { email, name: name || email, color: COLORS[cs.length % COLORS.length], on: true }])
           }} />
         {view === 'month'
           ? <MonthGrid anchor={anchor} events={visible} now={now} onDay={d => { setAnchor(d); setView('day') }} />

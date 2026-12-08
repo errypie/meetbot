@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import type { Person } from '../api'
+import { Avatar } from './People'
+import { PersonPicker } from './PersonPicker'
 import { MONTHS, WD_SHORT, addDays, sameDay, startOfWeek } from '../time'
 
 export interface Colleague { email: string; name: string; color: string; on: boolean; error?: string | null; mode?: string }
@@ -13,7 +16,9 @@ interface Props {
   bankLayer: boolean
   onPick: (d: Date) => void
   onToggleColleague: (email: string) => void
-  onAddColleague: (email: string) => void
+  onAddColleague: (p: Person) => void
+  /** Люди из приглашений — их подсказываем первыми */
+  directory: Person[]
   onRemoveColleague: (email: string) => void
   onBankLayer: (on: boolean) => void
 }
@@ -21,7 +26,6 @@ interface Props {
 export function Sidebar(p: Props) {
   const [month, setMonth] = useState(() => new Date(p.anchor.getFullYear(), p.anchor.getMonth(), 1))
   const [adding, setAdding] = useState(false)
-  const [email, setEmail] = useState('')
   const [shownFor, setShownFor] = useState(p.anchor.getTime())
   if (shownFor !== p.anchor.getTime()) { // при переходе по неделям мини-календарь следует за ней
     setShownFor(p.anchor.getTime())
@@ -30,10 +34,6 @@ export function Sidebar(p: Props) {
   const first = startOfWeek(month)
   const cells = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const rows = cells[35].getMonth() === month.getMonth() ? 6 : 5
-  const submit = () => {
-    const v = email.trim()
-    if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { p.onAddColleague(v); setEmail(''); setAdding(false) }
-  }
   const initials = p.me.split('@')[0].split('.')[0].slice(0, 2).toUpperCase()
 
   return (
@@ -62,16 +62,18 @@ export function Sidebar(p: Props) {
             <div key={c.email} className="cal" role="button" tabIndex={0} onClick={() => p.onToggleColleague(c.email)}
               title={c.mode === 'busy' ? 'Видна только занятость' : c.email}>
               <i className={`cdot${c.on ? ' fill' : ''}`} style={{ color: c.color }} />
+              <Avatar p={c} size={20} />
               <span className="name">{c.name}{c.on && c.error && <span className="err">{c.error}</span>}</span>
               <button className="x" title="Убрать" onClick={ev => { ev.stopPropagation(); p.onRemoveColleague(c.email) }}>×</button>
             </div>
           ))}
-          {adding && (
+          {adding ? (
             <div className="add-cal">
-              <input autoFocus placeholder="почта коллеги" value={email} onChange={e => setEmail(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') submit(); if (e.key === 'Escape') setAdding(false) }} />
-              <button className="btn" onClick={submit}>OK</button>
+              <PersonPicker known={p.directory} exclude={[p.me, ...p.colleagues.map(c => c.email)]} placeholder="Фамилия коллеги"
+                onPick={x => { p.onAddColleague(x); setAdding(false) }} onCancel={() => setAdding(false)} />
             </div>
+          ) : (
+            <button className="cal add-link" onClick={() => setAdding(true)}>+ Открыть календарь коллеги</button>
           )}
         </div>
 

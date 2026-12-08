@@ -250,18 +250,31 @@ class Api(unittest.TestCase):
         self.assertNotIn("inline", ev)
         self.assertIn("data:image/png;base64,", ev["doc"])      # баннер из вложения подставлен
         self.assertNotIn("cid:", ev["doc"])
-        self.assertNotIn("tracker.example.com", ev["doc"])      # картинка из интернета скрыта
-        self.assertEqual(ev["blocked"], 1)
+        self.assertIn("tracker.example.com", ev["doc"])         # картинки из интернета показаны сразу
+        self.assertEqual(ev["blocked"], 0)
         self.assertIn("Content-Security-Policy", ev["doc"])
-        _, remote, _ = self.call("GET", q + "&remote=1")
-        self.assertIn("tracker.example.com", remote["doc"])
-        self.assertEqual(remote["blocked"], 0)
+        _, hidden, _ = self.call("GET", q + "&remote=0")
+        self.assertNotIn("tracker.example.com", hidden["doc"])
+        self.assertEqual(hidden["blocked"], 1)
         # длинный список участников с разными ответами
         leaders = next(e for e in data["events"] if "лидеров" in e["subject"])
         _, big, _ = self.call("GET", "/api/event?id=" + urllib.request.quote(leaders["id"]))
         self.assertGreater(len(big["required"]) + len(big["optional"]), 30)
         self.assertGreater(len({p["response"] for p in big["required"] + big["optional"]}), 2)
         self.assertEqual(big["category"], "Общебанковское")
+
+    def test_people_search(self):
+        status, data, _ = self.call("GET", "/api/people?q=" + urllib.request.quote("петр"))
+        self.assertEqual(status, 200)
+        self.assertEqual(data["people"][0]["email"], "petrova.av@sigma.example.ru")
+        self.assertEqual(data["people"][0]["title"], "Руководитель команды")
+        _, data, _ = self.call("GET", "/api/people?q=" + urllib.request.quote("волкова н"))
+        self.assertEqual([p["name"] for p in data["people"]], ["Волкова Наталья"])
+        _, data, _ = self.call("GET", "/api/people?q=" + urllib.request.quote("Кры"))
+        self.assertTrue(1 < len(data["people"]) <= 10)
+        _, data, _ = self.call("GET", "/api/people?q=ivanov")
+        self.assertEqual(data["people"], [])  # себя не предлагаем
+        self.assertEqual(self.call("GET", "/api/people?q=a")[0], 400)
 
     def test_photo(self):
         req = urllib.request.Request(self.base + "/api/photo?email=petrova.av@sigma.example.ru")

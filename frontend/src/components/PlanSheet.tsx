@@ -4,6 +4,8 @@ import { parseCommand } from '../assistant'
 import { DAY, MIN, addDays, hhmm, longDay, overlaps, parseHM, range, startOfDay } from '../time'
 import { Spark } from './icons'
 import { Panel } from './Panel'
+import { Avatar } from './People'
+import { PersonPicker } from './PersonPicker'
 
 export interface PlanPreset {
   text?: string; people?: Person[]; duration?: number; subject?: string; from?: Date; days?: number
@@ -49,7 +51,6 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
   const [room, setRoom] = useState('')
   const [online, setOnline] = useState(true)
   const [adding, setAdding] = useState(false)
-  const [addText, setAddText] = useState('')
   const [loading, setLoading] = useState(false)
   const [body, setBody] = useState('')
   const [sending, setSending] = useState(false)
@@ -110,14 +111,7 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
     if (q.people.length) setPeople(q.people)
     if (!subject && q.people.length) setSubject(`Встреча: ${q.people.map(p => p.name.split(' ')[0]).join(', ')}`)
   }
-  const addPerson = () => {
-    const v = addText.trim().toLowerCase()
-    if (!v) return
-    const hit = directory.find(p => p.email.toLowerCase() === v || p.name.toLowerCase().includes(v))
-      ?? (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? { email: v, name: v } : null)
-    if (hit && !people.some(p => p.email === hit.email)) setPeople([...people, hit])
-    setAddText(''); setAdding(false)
-  }
+
 
   // временная шкала: рабочие часы из настроек
   const hStart = myHours?.start ?? settings?.work_start ?? '09:00', hEnd = myHours?.end ?? settings?.work_end ?? '18:00'
@@ -204,16 +198,16 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
               </select>
             </span>
             {people.map(p => (
-              <span key={p.email} className="chip-p" title={p.email}>
-                <i className="pdot" style={{ background: color(p.email) }} />{p.name}
+              <span key={p.email} className="chip-p person" title={p.email}>
+                <Avatar p={p} size={22} /><i className="pdot" style={{ background: color(p.email) }} />{p.name}
                 <button className="x" onClick={() => setPeople(people.filter(x => x.email !== p.email))} aria-label="Убрать">×</button>
               </span>
             ))}
             {adding ? (
-              <span className="chip-p add">
-                <input autoFocus list="people-dir" placeholder="имя или почта" value={addText} onChange={e => setAddText(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') addPerson(); if (e.key === 'Escape') { e.stopPropagation(); setAdding(false) } }} onBlur={addPerson} />
-                <datalist id="people-dir">{directory.map(p => <option key={p.email} value={p.email}>{p.name}</option>)}</datalist>
+              <span className="chip-p add picking">
+                <PersonPicker known={directory} exclude={people.map(x => x.email)} placeholder="Фамилия участника"
+                  onPick={x => { setPeople(ps => ps.some(y => y.email === x.email) ? ps : [...ps, { email: x.email, name: x.name || x.email }]) }}
+                  onCancel={() => setAdding(false)} />
               </span>
             ) : <button className="chip-p add" onClick={() => setAdding(true)}>+ участник</button>}
             <span className="chip-p" title={myHours?.source === 'outlook' ? 'Рабочее время участников из Outlook' : 'Рабочее время из настроек'}>
@@ -262,7 +256,7 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
               {people.map(p => (
                 <div key={p.email} className="tl-row">
                   <div className="tl-name" title={hoursTitle(p.email)}>
-                    <i className="pdot" style={{ background: color(p.email) }} /><span>{p.name}</span>
+                    <i className="pdot" style={{ background: color(p.email) }} /><Avatar p={p} size={22} /><span>{p.name}</span>
                     {tzShift(p.email) && <small className="tz">{tzShift(p.email)}</small>}
                   </div>
                   {fb[p.email]?.error ? <div className="tl-err">{fb[p.email].error}</div>

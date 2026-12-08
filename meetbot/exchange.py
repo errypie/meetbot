@@ -85,6 +85,29 @@ class ExchangeCalendar:
                 else "image/jpeg" if data[:3] == b"\xff\xd8\xff" else "")
         return (data, kind) if kind else None
 
+    def search_people(self, query: str, limit: int = 10) -> List[dict]:
+        """Люди из адресной книги по началу фамилии, имени или почты (ResolveNames, как подсказки в Outlook)."""
+        try:
+            found = self.account.protocol.resolve_names(names=[query], return_full_contact_data=True,
+                                                        search_scope="ActiveDirectory")
+        except Exception as e:  # noqa: BLE001
+            raise CalendarError("Адресная книга недоступна: {}".format(e)) from e
+        out, seen = [], set()
+        for x in found:
+            if not isinstance(x, tuple):
+                continue  # «ничего не нашлось» приходит исключением в списке
+            mailbox, contact = x
+            email = _address(mailbox)
+            if not email or email.lower() in seen or (mailbox.mailbox_type or "Mailbox") != "Mailbox":
+                continue
+            seen.add(email.lower())
+            out.append({"email": email, "name": mailbox.name or (getattr(contact, "display_name", "") or ""),
+                        "title": getattr(contact, "job_title", "") or "",
+                        "department": getattr(contact, "department", "") or ""})
+            if len(out) >= limit:
+                break
+        return out
+
     # --- приглашения из входящих -------------------------------------------
     def invites(self, since: datetime, limit: int = 200) -> List[dict]:
         """Приглашения и отмены, пришедшие после since. Обычные письма пропускаются."""

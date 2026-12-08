@@ -1,6 +1,7 @@
 // Клиент meetbot API (см. ../openapi.yaml). Все времена от сервера — ISO в UTC.
 
 export interface Person { email: string; name: string; response?: string }
+export interface DirectoryPerson extends Person { title?: string; department?: string }
 
 export interface CalEvent {
   id: string | null
@@ -26,7 +27,7 @@ export interface CalEvent {
 
 export interface EventDetail extends CalEvent {
   body: string
-  /** Описание в виде Outlook для iframe srcdoc; blocked — скрытые картинки из интернета */
+  /** Описание в виде Outlook для iframe srcdoc, картинки из интернета включены */
   doc: string | null
   blocked: number
   required: Person[]
@@ -233,7 +234,7 @@ export const api = {
   testExchange: () => req<{ ok: boolean; message: string }>('POST', '/api/settings/test'),
   events: (start: Date, end: Date) =>
     req<{ start: string; end: string; events: CalEvent[] }>('GET', `/api/events${q({ start: start.toISOString(), end: end.toISOString() })}`),
-  event: (id: string, remote = false) => req<EventDetail>('GET', `/api/event${q({ id, remote: remote ? '1' : undefined })}`),
+  event: (id: string) => req<EventDetail>('GET', `/api/event${q({ id })}`),
   categories: () => req<{ categories: Category[] }>('GET', '/api/categories'),
   saveCategories: (categories: Category[]) => req<{ categories: Category[] }>('PUT', '/api/categories', { categories }),
   triage: () => req<{ updated: number; sent: number }>('POST', '/api/invites/triage'),
@@ -253,6 +254,7 @@ export const api = {
   slots: (p: { attendees: string[]; duration: number; from?: string; days?: number; count?: number }) =>
     req<SlotsResult>('POST', '/api/slots', p),
   rooms: () => req<{ lists: RoomList[] }>('GET', '/api/rooms'),
+  people: (query: string) => req<{ people: DirectoryPerson[] }>('GET', `/api/people${q({ q: query })}`),
   llmCheck: () => req<LLMCheck>('GET', '/api/llm/check'),
 }
 

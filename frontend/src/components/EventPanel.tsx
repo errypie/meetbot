@@ -93,8 +93,7 @@ export function EventPanel({ eventId, preview, invite, solo, onClose, onPlan, on
       {invite?.auto_error && <div className="hint bad">Авто-ответ не отправлен: {invite.auto_error}</div>}
       <div className={d?.doc ? 'ep-grid' : 'ep-stack'}>
         {d?.doc ? (
-          <DocFrame doc={d.doc} blocked={d.blocked}
-            onShowImages={() => api.event(eventId, true).then(x => setD(x)).catch(onError)} />
+          <DocFrame doc={d.doc} />
         ) : d?.body ? <div className="ep-text">{d.body}</div> : null}
         {d ? <PeopleBlock required={d.required} optional={d.optional} rooms={d.rooms} organizer={organizer} />
           : <p className="loading">Загружаю участников…</p>}
