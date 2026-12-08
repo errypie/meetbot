@@ -27,6 +27,10 @@ PEOPLE = [
     ("morozov.pa@sigma.example.ru", "Морозов Павел"),
 ]
 NAMES = dict(PEOPLE + [(ME, "Иванов Иван")])
+# Как бывает в Exchange: у части адресатов во встрече вместо ФИО приходит логин
+LOGINS = {"morozov.pa@sigma.example.ru": "MorozovPA", "smirnov.da@sigma.example.ru": "SBRF\\SmirnovDA"}
+# Чьи календари мне открыты целиком (с темами и составом встреч); у остальных — только занятость
+FULL_ACCESS = {"petrova.av@sigma.example.ru", "sidorov.mk@sigma.example.ru"}
 ROOMS = [
     ("Москва, Кутузовский 32", [("room-k32-301@sigma.example.ru", "К32 · 301 · 8 мест"),
                                 ("room-k32-512@sigma.example.ru", "К32 · 512 · 16 мест")]),
@@ -107,6 +111,7 @@ class FakeCalendar:
         self._polls = 0
         self._answers: Dict[str, str] = {}   # calendar_id приглашения -> мой ответ
         self._created: List[dict] = []       # встречи, созданные через create_meeting
+        self._shared: Dict[str, dict] = {}   # встречи из открытых мне календарей коллег, по id
         self.sent: List[dict] = []           # «отправленные письма» — для тестов
 
     def now(self) -> datetime:
@@ -169,11 +174,22 @@ class FakeCalendar:
                        for e in self._all_events(start, end)), key=lambda e: e["start"])
 
     def event(self, event_id: str) -> dict:
+        with self._lock:
+            shared = self._shared.get(event_id)
+        if shared:
+            owner = shared["owner"]
+            out = {k: v for k, v in shared.items() if not k.startswith("_")}
+            people = [owner] + [p for p in shared.get("_people", ()) if p != owner]
+            out.update(body="Повестка: статус задач, риски, договорённости.", body_html="", inline={},
+                       required=[{"email": p, "name": NAMES.get(p, p), "response": "Accept"} for p in people],
+                       optional=[], rooms=[], series_id=None)
+            return out
         when = self.now()
         for e in self._all_events(when - timedelta(days=60), when + timedelta(days=60)):
             if e["id"] == event_id and not event_id.startswith("fake-cal-"):  # приглашения — ниже, с их текстом
                 out = {k: v for k, v in e.items() if not k.startswith("_")}
-                required = [{"email": p, "name": NAMES.get(p, p), "response": "Accept"} for p in e.get("_people", ())]
+                required = [{"email": p, "name": LOGINS.get(p) or NAMES.get(p, p), "response": "Accept"}
+                            for p in e.get("_people", ())]
                 optional: List[dict] = []
                 body, body_html, inline = "Повестка: статус задач, риски, договорённости.", "", {}
                 if "лидеров" in e["subject"] or "Планирование" in e["subject"]:
@@ -235,16 +251,18 @@ class FakeCalendar:
         return [i for i in self._invite_list() if i["received_at"] >= to_iso(since)][:limit]
 
     # --- ответы и новые встречи ----------------------------------------------------
-    def respond(self, item_id, calendar_id, answer, message="", proposed_start=None, proposed_end=None) -> dict:
+    def respond(self, item_id, calendar_id, answer, message="", proposed_start=None, proposed_end=None,
+                send=True) -> dict:
         inv = next((i for i in self._invite_list() if i["item_id"] == item_id or i["calendar_id"] == calendar_id), None)
         if inv is None or inv["kind"] != "request":
             raise CalendarError("Приглашение не найдено: возможно, его удалили или уже ответили в Outlook")
         my = {"accept": "Accept", "tentative": "Tentative", "decline": "Decline"}[answer]
         with self._lock:
             self._answers[inv["calendar_id"]] = my
-            self.sent.append({"to": inv["organizer"], "answer": answer, "message": message,
-                              "proposed_start": to_iso(proposed_start) if proposed_start else None,
-                              "proposed_end": to_iso(proposed_end) if proposed_end else None})
+            if send:
+                self.sent.append({"to": inv["organizer"], "answer": answer, "message": message,
+                                  "proposed_start": to_iso(proposed_start) if proposed_start else None,
+                                  "proposed_end": to_iso(proposed_end) if proposed_end else None})
         return {"my_response": my}
 
     def create_meeting(self, subject, start, end, required, optional=(), room="", location="", body="") -> dict:
@@ -262,7 +280,7 @@ class FakeCalendar:
     def search_people(self, query: str, limit: int = 10) -> List[dict]:
         words = [w for w in query.lower().replace("ё", "е").split() if w]
         out = []
-        for email, name in PEOPLE + CROWD:
+        for email, name in PEOPLE + CROWD + [(ME, NAMES[ME])]:
             hay = (name.lower().replace("ё", "е").split() + [email.lower()])
             if all(any(h.startswith(w) for h in hay) for w in words):
                 title, dept = TITLES.get(email, ("Специалист", "Розничный бизнес"))
@@ -310,6 +328,26 @@ class FakeCalendar:
         info = self.free_busy([email], start, end)[email]
         if "error" in info:
             return {"mode": "none", "events": [], "error": info["error"]}
+        email_l = email.lower()
+        if email_l in FULL_ACCESS:
+            events = []
+            for e in self._all_events(start, end):
+                if email_l in e.get("_people", ()) or e["organizer"] == email_l:
+                    events.append(dict(e, id="fake-shr-{}-{}".format(email_l.split("@")[0], e["id"]), owner=email_l,
+                                       my_response="Organizer" if e["organizer"] == email_l else "Accept"))
+            for i, b in enumerate(self._random_busy(email_l, start, end)):
+                org = PEOPLE[_seed(email_l, b["start"]) % len(PEOPLE)][0]
+                events.append({"id": "fake-shr-{}-r{}-{}".format(email_l.split("@")[0], i, b["start"][:16]),
+                               "subject": b["subject"] or "Рабочая встреча", "start": b["start"], "end": b["end"],
+                               "all_day": False, "location": "К32 · 301", "organizer": org,
+                               "organizer_name": NAMES.get(org, org), "my_response": "Accept",
+                               "free_busy": b["busy_type"], "cancelled": False, "is_meeting": True, "type": "Single",
+                               "recurring": False, "categories": [], "private": False, "owner": email_l,
+                               "_people": [org, email_l]})
+            with self._lock:
+                self._shared.update((e["id"], e) for e in events)
+            return {"mode": "full", "events": sorted(({k: v for k, v in e.items() if not k.startswith("_")}
+                                                      for e in events), key=lambda e: e["start"])}
         return {"mode": "busy", "events": [
             {"id": None, "subject": b["subject"], "location": b["location"], "start": b["start"], "end": b["end"],
              "free_busy": b["busy_type"], "all_day": False, "private": not b["subject"]} for b in info["blocks"]]}

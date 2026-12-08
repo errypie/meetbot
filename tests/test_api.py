@@ -212,9 +212,37 @@ class Api(unittest.TestCase):
 
     def test_rooms_and_shared(self):
         self.assertTrue(self.call("GET", "/api/rooms")[1]["lists"][0]["rooms"])
-        status, data, _ = self.call("GET", "/api/calendars/shared?email=sidorov.mk@sigma.example.ru")
+        status, data, _ = self.call("GET", "/api/calendars/shared?email=kuznetsova.eo@sigma.example.ru")
         self.assertEqual(status, 200)
-        self.assertEqual(data["mode"], "busy")
+        self.assertEqual((data["mode"], data["name"]), ("busy", "Кузнецова Елена"))
+        # календарь открыт целиком: темы, места, ссылки Jazz, а встречу можно открыть с составом
+        data = self.call("GET", "/api/calendars/shared?email=sidorov.mk@sigma.example.ru")[1]
+        self.assertEqual((data["mode"], data["name"]), ("full", "Сидоров Максим"))
+        self.assertTrue(all(e["id"] and e["owner"] == "sidorov.mk@sigma.example.ru" for e in data["events"]))
+        self.assertTrue(any(e["subject"] == "Daily stand-up команды платежей" and e["online"]["kind"] == "jazz"
+                            for e in data["events"]))
+        status, detail, _ = self.call("GET", "/api/event?id=" + urllib.request.quote(data["events"][0]["id"]))
+        self.assertEqual(status, 200, detail)
+        self.assertIn("sidorov.mk@sigma.example.ru", [p["email"] for p in detail["required"]])
+
+    def test_names_instead_of_logins(self):
+        self.assertEqual(self.call("GET", "/api/me")[1]["name"], "Иванов Иван")
+        events = self.call("GET", "/api/events")[1]["events"]
+        one = next(e for e in events if e["subject"] == "1:1 с руководителем")
+        detail = self.call("GET", "/api/event?id=" + urllib.request.quote(one["id"]))[1]
+        self.assertEqual([p["name"] for p in detail["required"]], ["Морозов Павел"])  # в Exchange пришёл логин MorozovPA
+
+    def test_accept_without_reply(self):
+        invites = self.call("GET", "/api/invites")[1]["invites"]
+        inv = next(i for i in invites if "INC-4821" in i["subject"])
+        url = "/api/invites/{}/respond".format(inv["id"])
+        self.assertEqual(self.call("POST", url, {"answer": "accept", "send": False, "message": "Буду"})[0], 400)
+        self.assertEqual(self.call("POST", url, {"answer": "accept", "send": "no"})[0], 400)
+        before = len(self.fake.sent)
+        status, data, _ = self.call("POST", url, {"answer": "accept", "send": False})
+        self.assertEqual(status, 200, data)
+        self.assertEqual((data["my_response"], data["answered"]["sent"]), ("Accept", False))
+        self.assertEqual(len(self.fake.sent), before)  # организатору ничего не ушло
 
     def test_settings(self):
         status, data, _ = self.call("GET", "/api/settings")
@@ -598,3 +626,12 @@ class LLMClientTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoginTest(unittest.TestCase):
+    def test_is_login(self):
+        from meetbot.worker import is_login
+        for name in ("", "IIvanov", "SBRF\\IIvanov", "ivanov.ii", "ivanov.ii@sigma.example.ru", "MorozovPA"):
+            self.assertTrue(is_login(name, "ivanov.ii@sigma.example.ru"), name)
+        for name in ("Иванов Иван Иванович", "Ivanov, Ivan", "Петрова"):
+            self.assertFalse(is_login(name, "ivanov.ii@sigma.example.ru"), name)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ApiError, api, isBank, type Answer, type CalEvent, type Health, type Invite, type RoomList, type Settings, type WorkingHours } from './api'
+import { ApiError, api, isBank, type Answer, type CalEvent, type Health, type Invite, type RoomList, type Me, type Settings } from './api'
 import { buildDirectory, daySummary } from './assistant'
 import { MonthGrid, monthRange } from './components/MonthGrid'
 import { PlanSheet, type Draft, type PlanPreset } from './components/PlanSheet'
@@ -16,6 +16,7 @@ type View = 'day' | 'week' | 'month'
 interface Toast { id: number; text: string; sub?: string; err?: boolean }
 
 const SOLO_EVENT = new URLSearchParams(location.search).get('event')  // встреча в отдельном окне
+const SOLO_OWNER = new URLSearchParams(location.search).get('owner')  // …из календаря коллеги
 const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('meetbot') : null  // окна сообщают друг другу об ответах
 
 const COLORS = ['#ac6300', '#006e28', '#5856d6', '#004493', '#af52de', '#c41e3a']
@@ -27,7 +28,7 @@ export default function App() {
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()))
   const [settings, setSettings] = useState<Settings | null>(null)
   const [health, setHealth] = useState<Health | null>(null)
-  const [me, setMe] = useState<{ email: string; fake: boolean; working_hours?: WorkingHours }>({ email: '', fake: false })
+  const [me, setMe] = useState<Me>({ email: '', fake: false })
   const [events, setEvents] = useState<CalEvent[]>([])
   const [eventsError, setEventsError] = useState<ApiError | null>(null)
   const [invites, setInvites] = useState<Invite[]>([])
@@ -104,7 +105,9 @@ export default function App() {
     for (const c of colleagues.filter(c => c.on)) {
       api.shared(c.email, rangeStart, rangeEnd).then(r => {
         setShared(s => ({ ...s, [c.email]: r.events }))
-        setColleagues(cs => cs.map(x => x.email === c.email ? { ...x, error: r.error, mode: r.mode } : x))
+        // ФИО из адресной книги вместо логина или адреса, сохранённого раньше
+        setColleagues(cs => cs.map(x => x.email === c.email
+          ? { ...x, error: r.error, mode: r.mode, denied: r.denied, name: r.name || x.name } : x))
       }).catch(e => setColleagues(cs => cs.map(x => x.email === c.email ? { ...x, error: e.message } : x)))
     }
   }, [rangeStart, rangeEnd, colKey]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -127,6 +130,7 @@ export default function App() {
   const directory = useMemo(() => buildDirectory(invites, colleagues, me.email), [invites, colleagues, me.email])
   const visible = bankLayer ? events : events.filter(e => !isBank(e))
   const overlays: Overlay[] = colleagues.filter(c => c.on).map(c => ({ ...c, events: shared[c.email] ?? [] }))
+  const owners = Object.fromEntries(colleagues.map(c => [c.email, c]))
   const ws = parseHM(hoursSrc?.start ?? '09:00'), we = parseHM(hoursSrc?.end ?? '18:00')
   const hours = useMemo<[number, number]>(() => {
     let h0 = Math.floor(ws / 60), h1 = Math.ceil(we / 60)
@@ -151,11 +155,13 @@ export default function App() {
     : periodTitle(days[0], days[days.length - 1])
 
   const ANSWER_TEXT: Record<Answer, string> = { accept: 'Принято', tentative: 'Отмечено «под вопросом»', decline: 'Отклонено' }
-  const respond = (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }) =>
-    api.respond(inv.id, { answer, message: message || undefined, proposed_start: slot?.start, proposed_end: slot?.end })
+  const respond = (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }, send = true) =>
+    api.respond(inv.id, send
+      ? { answer, message: message || undefined, proposed_start: slot?.start, proposed_end: slot?.end }
+      : { answer, send: false })
       .then(() => {
-        toast(`${ANSWER_TEXT[answer]}: «${inv.subject}»`, slot
-          ? `Организатору предложено ${longDay(new Date(slot.start))}, ${range(new Date(slot.start), new Date(slot.end))}`
+        toast(`${ANSWER_TEXT[answer]}: «${inv.subject}»`, !send ? 'Без ответа: организатор ничего не получит'
+          : slot ? `Организатору предложено ${longDay(new Date(slot.start))}, ${range(new Date(slot.start), new Date(slot.end))}`
           : `Ответ отправлен ${inv.organizer_name || inv.organizer || 'организатору'}`)
         loadInvites(); loadEvents(); bus?.postMessage('changed')
       })
@@ -204,7 +210,8 @@ export default function App() {
     return (
       <div className="app solo">
         <EventPanel eventId={SOLO_EVENT} solo onClose={() => window.close()} onError={onError} invite={inviteFor(SOLO_EVENT)}
-          onRespond={(inv, answer, message, slot) => respond(inv, answer, message, slot).then(() => window.close())}
+          owner={SOLO_OWNER ? owners[SOLO_OWNER] ?? { email: SOLO_OWNER, name: SOLO_OWNER } : undefined}
+          onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => window.close())}
           onPlan={(people, duration, subject) => openPlan({ people: people.filter(p => p.email !== me.email), duration, subject })}
           onPropose={propose} />
         {plan && (
@@ -280,7 +287,7 @@ export default function App() {
       )}
 
       <div className="work">
-        <Sidebar anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} fake={me.fake}
+        <Sidebar anchor={anchor} visible={view === 'month' ? [] : days} now={now} me={me.email} myName={me.name} fake={me.fake}
           colleagues={colleagues} bankLayer={bankLayer} onBankLayer={setBankLayer}
           onPick={d => { setAnchor(startOfDay(d)); if (view === 'month') setView('week') }}
           onToggleColleague={email => setColleagues(cs => cs.map(c => c.email === email ? { ...c, on: !c.on } : c))}
@@ -306,8 +313,8 @@ export default function App() {
           onSend={send} />
       )}
       {opened && <EventPanel key={opened.id} eventId={opened.id} preview={opened.preview} onClose={() => setOpened(null)} onError={onError}
-        invite={inviteFor(opened.id)}
-        onRespond={(inv, answer, message, slot) => respond(inv, answer, message, slot).then(() => setOpened(null))}
+        invite={inviteFor(opened.id)} owner={owners[opened.preview?.owner ?? '']}
+        onRespond={(inv, answer, message, slot, sendReply) => respond(inv, answer, message, slot, sendReply).then(() => setOpened(null))}
         onPropose={propose}
         onPlan={(people, duration, subject) => openPlan({ people: people.filter(p => p.email !== me.email), duration, subject })} />}
       {settingsOpen && <SettingsSheet health={health} onClose={() => setSettingsOpen(false)} onError={onError} toast={t => toast(t)}

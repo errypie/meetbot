@@ -11,7 +11,7 @@ interface Props {
   events: CalEvent[]
   me: string
   onPropose: (inv: Invite, answer: 'tentative' | 'decline') => void
-  onRespond: (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }) => Promise<unknown>
+  onRespond: (inv: Invite, answer: Answer, message?: string, slot?: { start: string; end: string }, send?: boolean) => Promise<unknown>
   onHide: (inv: Invite) => void
   /** Открыть встречу в панели справа: описание, все участники */
   onOpen: (inv: Invite) => void
@@ -34,6 +34,8 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
     setBusy(true)
     p.onRespond(inv, answer, msg, slot ?? undefined).finally(() => setBusy(false))
   }
+  /** «Не отправлять ответ», как в Outlook: встреча в календаре, организатор письма не получает */
+  const silent = () => { setBusy(true); p.onRespond(inv, 'accept', undefined, undefined, false).finally(() => setBusy(false)) }
   const dec = inv.decision
   useEffect(() => {
     if (!open || detail) return
@@ -76,13 +78,17 @@ function Card({ inv, events, me, open, onExpand, ...p }: Omit<Props, 'invites' |
         : inv.conflicts === null ? <span className="pill warn">Пересечения неизвестны</span>
         : <span className="pill ok">Время свободно</span>}
       {busyOthers.length > 0 && (
-        <div className="people">Заняты: {busyOthers.map(a => <span key={a.email} className="busy">{a.email.split('@')[0]} </span>)}</div>
+        <div className="people">Заняты: {busyOthers.map(a => <span key={a.email} className="busy" title={a.email}>{a.name || a.email}</span>)}</div>
       )}
       <div className={`hint${(dec ? dec.answer : advice.kind) === 'accept' ? ' plain' : ''}`}>
         <Spark />
         <span>Ассистент: {dec ? dec.reason : advice.kind === 'decline' ? advice.text.split(' — ')[1] ?? advice.text : advice.text}</span>
       </div>
       {inv.auto_error && <div className="hint bad">Авто-ответ не отправлен: {inv.auto_error}</div>}
+      {inv.kind === 'request' && !declining && (
+        <button className="link muted silent" disabled={busy} onClick={silent}
+          title="Встреча появится в календаре принятой, организатор ответа не получит">Принять без ответа</button>
+      )}
       {declining ? (
         <div className="reply">
           <textarea autoFocus rows={3} placeholder="Комментарий организатору (необязательно)" value={message}

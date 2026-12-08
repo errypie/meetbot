@@ -150,29 +150,47 @@ class ExchangeCalendar:
 
     def shared_events(self, email: str, start: datetime, end: datetime) -> dict:
         """Чужой календарь: все встречи, если владелец дал доступ (mode=full), иначе занятость (mode=busy)."""
+        denied = ""
+        for folder in self._shared_calendars(email):
+            try:
+                if isinstance(folder, Exception):
+                    raise folder
+                events = []
+                for e in folder.view(start=_ews_utc(start), end=_ews_utc(end)).only(*self.EVENT_FIELDS):
+                    d = _event_dict(e)
+                    if d["private"]:
+                        d.update(subject="", location="")  # частную встречу владельца не раскрываем
+                    d["owner"] = email
+                    events.append(d)
+                return {"mode": "full", "events": sorted(events, key=lambda x: x["start"])}
+            except Exception as e:  # noqa: BLE001 — нет прав на папку: пробуем дальше, потом занятость
+                denied = denied or (str(e) or type(e).__name__)
+        info = self.free_busy([email], start, end).get(email) or {"error": "Нет ответа"}
+        if "error" in info:
+            return {"mode": "none", "events": [], "error": info["error"]}
+        return {"mode": "busy", "denied": denied[:300], "events": [
+            {"id": None, "subject": b["subject"], "location": b["location"], "start": b["start"], "end": b["end"],
+             "free_busy": b["busy_type"], "all_day": False, "private": not b["subject"]} for b in info["blocks"]]}
+
+    def _shared_calendars(self, email: str):
+        """Папка «Календарь» коллеги двумя способами: по DistinguishedFolderId с его ящиком, как Outlook
+        открывает общий календарь, и через Account владельца с моим входом (делегирование)."""
+        from exchangelib import DELEGATE, Account
         from exchangelib.folders import Calendar, SingleFolderQuerySet
         from exchangelib.properties import DistinguishedFolderId, Mailbox
 
         try:
-            folder = SingleFolderQuerySet(account=self.account, folder=DistinguishedFolderId(
+            yield SingleFolderQuerySet(account=self.account, folder=DistinguishedFolderId(
                 id=Calendar.DISTINGUISHED_FOLDER_ID, mailbox=Mailbox(email_address=email))).resolve()
-            if isinstance(folder, Exception):
-                raise folder
-            events = []
-            for e in folder.view(start=_ews_utc(start), end=_ews_utc(end)).only(*self.EVENT_FIELDS):
-                d = _event_dict(e)
-                if d["private"]:
-                    d.update(subject="", location="")  # частную встречу владельца не раскрываем
-                events.append(d)
-            return {"mode": "full", "events": sorted(events, key=lambda x: x["start"])}
-        except Exception:  # noqa: BLE001 — доступа к календарю нет: остаётся занятость
-            pass
-        info = self.free_busy([email], start, end).get(email) or {"error": "Нет ответа"}
-        if "error" in info:
-            return {"mode": "none", "events": [], "error": info["error"]}
-        return {"mode": "busy", "events": [
-            {"id": None, "subject": b["subject"], "location": b["location"], "start": b["start"], "end": b["end"],
-             "free_busy": b["busy_type"], "all_day": False, "private": not b["subject"]} for b in info["blocks"]]}
+        except Exception as e:  # noqa: BLE001
+            yield e
+        try:
+            other = Account(primary_smtp_address=email, config=self.account.protocol.config, autodiscover=False,
+                            access_type=DELEGATE, default_timezone=self.account.default_timezone)
+            other.protocol = self.account.protocol
+            yield other.calendar
+        except Exception as e:  # noqa: BLE001
+            yield e
 
     def rooms(self) -> List[dict]:
         """Списки переговорных из адресной книги Exchange."""
@@ -191,13 +209,15 @@ class ExchangeCalendar:
 
     # --- ответы и новые встречи ----------------------------------------------------
     def respond(self, item_id: Optional[str], calendar_id: Optional[str], answer: str, message: str = "",
-                proposed_start: Optional[datetime] = None, proposed_end: Optional[datetime] = None) -> dict:
+                proposed_start: Optional[datetime] = None, proposed_end: Optional[datetime] = None,
+                send: bool = True) -> dict:
         """Ответ организатору: accept, tentative или decline, с текстом и, если нужно, другим временем.
 
         Отвечаем на письмо-приглашение, а если его уже удалили — на встречу в календаре. Другое время
-        (ProposedStart/End) Exchange понимает с версии 2013.
+        (ProposedStart/End) Exchange понимает с версии 2013. send=False — «Не отправлять ответ»: ответ
+        сохраняется только у меня (SaveOnly), организатор письма не получает.
         """
-        from exchangelib.items import SEND_AND_SAVE_COPY
+        from exchangelib.items import SAVE_ONLY, SEND_AND_SAVE_COPY
 
         item = self._fresh(item_id) or self._fresh(calendar_id)
         if item is None or not hasattr(item, "accept"):
@@ -210,7 +230,7 @@ class ExchangeCalendar:
             kwargs.update(proposed_start=_ews_utc(proposed_start), proposed_end=_ews_utc(proposed_end))
         method = {"accept": item.accept, "tentative": item.tentatively_accept, "decline": item.decline}[answer]
         try:
-            method(message_disposition=SEND_AND_SAVE_COPY, **kwargs)
+            method(message_disposition=SEND_AND_SAVE_COPY if send else SAVE_ONLY, **kwargs)
         except Exception as e:  # noqa: BLE001
             if "proposed_start" in kwargs and re.search(r"ProposedStart|supported_from|version", str(e), re.I):
                 raise CalendarError("Сервер Exchange не принимает предложение времени (нужен Exchange 2013 или новее). "

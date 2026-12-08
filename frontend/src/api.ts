@@ -1,6 +1,7 @@
 // Клиент meetbot API (см. ../openapi.yaml). Все времена от сервера — ISO в UTC.
 
 export interface Person { email: string; name: string; response?: string }
+export interface Me { email: string; name?: string; fake: boolean; working_hours?: WorkingHours }
 export interface OnlineLink { url: string; kind: 'jazz' | 'teams' | 'zoom' | 'webex'; label: string }
 export interface DirectoryPerson extends Person { title?: string; department?: string }
 
@@ -27,6 +28,8 @@ export interface CalEvent {
   /** Категория meetbot по правилам и её цвет */
   category?: string | null
   color?: string | null
+  /** Встреча из календаря коллеги (адрес владельца): ответить на неё нельзя, только посмотреть */
+  owner?: string
 }
 
 export interface EventDetail extends CalEvent {
@@ -87,6 +90,8 @@ export interface Invite {
     proposed_start: string | null
     proposed_end: string | null
     by?: 'me' | 'auto'
+    /** false — принято без отправки ответа организатору */
+    sent?: boolean
   } | null
   online?: OnlineLink | null
   category?: string | null
@@ -133,7 +138,7 @@ export interface NewMeeting {
 }
 
 export interface InviteDetail extends Invite {
-  attendees_busy: { email: string; error: string | null; conflicts: BusyBlock[] }[]
+  attendees_busy: { email: string; name?: string; error: string | null; conflicts: BusyBlock[] }[]
   free_slots: Slot[]
 }
 
@@ -236,7 +241,7 @@ const q = (params: Record<string, string | undefined>) => {
 
 export const api = {
   health: () => req<Health>('GET', '/api/health'),
-  me: () => req<{ email: string; fake: boolean; working_hours?: WorkingHours }>('GET', '/api/me'),
+  me: () => req<Me>('GET', '/api/me'),
   settings: () => req<Settings>('GET', '/api/settings'),
   saveSettings: (s: Partial<Settings>) => req<Settings>('PUT', '/api/settings', s),
   testExchange: () => req<{ ok: boolean; message: string }>('POST', '/api/settings/test'),
@@ -247,12 +252,12 @@ export const api = {
   saveCategories: (categories: Category[]) => req<{ categories: Category[] }>('PUT', '/api/categories', { categories }),
   triage: () => req<{ updated: number; sent: number }>('POST', '/api/invites/triage'),
   shared: (email: string, start: Date, end: Date) =>
-    req<{ email: string; mode: 'full' | 'busy' | 'none'; error: string | null; events: CalEvent[] }>(
+    req<{ email: string; name: string; mode: 'full' | 'busy' | 'none'; error: string | null; denied?: string; events: CalEvent[] }>(
       'GET', `/api/calendars/shared${q({ email, start: start.toISOString(), end: end.toISOString() })}`),
   invites: (status?: InviteStatus) => req<{ invites: Invite[] }>('GET', `/api/invites${q({ status })}`),
   invite: (id: number) => req<InviteDetail>('GET', `/api/invites/${id}`),
   setInviteStatus: (id: number, status: InviteStatus) => req<Invite>('POST', `/api/invites/${id}/status`, { status }),
-  respond: (id: number, p: { answer: Answer; message?: string; proposed_start?: string; proposed_end?: string }) =>
+  respond: (id: number, p: { answer: Answer; message?: string; proposed_start?: string; proposed_end?: string; send?: boolean }) =>
     req<Invite>('POST', `/api/invites/${id}/respond`, p),
   createMeeting: (m: NewMeeting) => req<CalEvent>('POST', '/api/meetings', m),
   poll: () => req<{ added: number; error: string | null }>('POST', '/api/poll'),

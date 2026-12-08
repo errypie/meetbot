@@ -199,8 +199,8 @@ class Handler(BaseHTTPRequestHandler):
 
     @route("GET", "/api/me")
     def me(self):
-        self._json({"email": self.worker._call(lambda src: src.me()), "fake": self.worker.fake,
-                    "working_hours": self.worker.my_hours()})
+        self._json({"email": self.worker._call(lambda src: src.me()), "name": self.worker.my_name(),
+                    "fake": self.worker.fake, "working_hours": self.worker.my_hours()})
 
     # --- свой календарь ----------------------------------------------------------
     @route("GET", "/api/events")
@@ -282,7 +282,10 @@ class Handler(BaseHTTPRequestHandler):
             pe = parse_iso(b["proposed_end"]) if b.get("proposed_end") else None
         except (TypeError, ValueError):
             raise ApiError(400, "proposed_start и proposed_end — время ISO", "invalid_request")
-        self._json(self.worker.respond(int(iid), str(b.get("answer") or ""), str(b.get("message") or ""), ps, pe))
+        if "send" in b and not isinstance(b["send"], bool):
+            raise ApiError(400, "send — true или false", "invalid_request")
+        self._json(self.worker.respond(int(iid), str(b.get("answer") or ""), str(b.get("message") or ""), ps, pe,
+                                       send=b.get("send", True)))
 
     @route("POST", "/api/meetings")
     def create_meeting(self):

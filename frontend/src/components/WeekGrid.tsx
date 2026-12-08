@@ -3,7 +3,13 @@ import { JoinLink } from './JoinLink'
 import { DAY, MIN, WD_SHORT, hhmm, range, sameDay, startOfDay, weekday } from '../time'
 import { Spark } from './icons'
 
-export interface Overlay { email: string; name: string; color: string; events: CalEvent[] }
+export interface Overlay { email: string; name: string; color: string; mode?: string; events: CalEvent[] }
+
+/** В сетке рядом: моя встреча (o = null) или встреча коллеги; with — коллеги, у которых та же встреча, что у меня. */
+interface Cell { e: CalEvent; o: Overlay | null; with: Overlay[] }
+
+const same = (a: CalEvent, b: CalEvent) => !!a.subject && a.subject === b.subject && a.start === b.start && a.end === b.end
+const short = (name: string) => name.split(/\s+/).slice(0, 2).join(' ')
 
 interface Props {
   days: Date[]
@@ -83,41 +89,56 @@ export function WeekGrid({ days, events, overlays, hours, now, suggest, onEvent,
           const ds = startOfDay(d).getTime(), de = ds + DAY
           const lo = ds + h0 * 60 * MIN, hi = ds + h1 * 60 * MIN
           const clip = (s: number, e: number): [number, number] => [Math.max(s, lo), Math.min(e, hi)]
-          const mine = events.filter(e => !e.all_day && Date.parse(e.start) < hi && Date.parse(e.end) > lo)
-          const placed = layout(mine, e => clip(Date.parse(e.start), Date.parse(e.end)))
-          const other = overlays.flatMap(o => o.events
-            .filter(e => !e.all_day && Date.parse(e.start) < hi && Date.parse(e.end) > lo)
-            .map(e => ({ o, e })))
+          const inDay = (e: CalEvent) => !e.all_day && Date.parse(e.start) < hi && Date.parse(e.end) > lo
+          const cells: Cell[] = events.filter(inDay).map(e => ({ e, o: null, with: [] }))
+          // встречи коллег — в общих дорожках со своими, как наложение календарей в Outlook;
+          // общая со мной встреча не дублируется, а помечается точкой цвета коллеги
+          for (const o of overlays) {
+            for (const e of o.events.filter(inDay)) {
+              const twin = cells.find(c => (!c.o || c.o.email !== o.email) && same(c.e, e))
+              if (twin) twin.with.push(o)
+              else cells.push({ e, o, with: [] })
+            }
+          }
+          const placed = layout(cells, c => clip(Date.parse(c.e.start), Date.parse(c.e.end)))
           return (
             <div key={ds} className={`col${sameDay(d, now) ? ' cur' : ''}`} style={{ height: (h1 - h0) * HOUR }}>
-              {other.map(({ o, e }, i) => {
-                const [s, en] = clip(Date.parse(e.start), Date.parse(e.end))
-                return (
-                  <div key={`o${i}`} className="ev other" title={`${o.name}: ${e.subject || 'занят'}`}
-                    style={{ top: y(s, ds), height: Math.max(16, y(en, ds) - y(s, ds) - 2), right: 4, width: 6, padding: 0, borderLeftColor: o.color, background: o.color }} />
-                )
-              })}
               {suggest && suggest[0] >= ds && suggest[0] < de && (
                 <button className="ev suggest" style={{ top: y(suggest[0], ds), height: y(suggest[1], ds) - y(suggest[0], ds) - 2, left: 4, right: 14 }}
                   onClick={() => onSuggest(suggest[0], suggest[1])} title="Запланировать в это окно">
                   <Spark />Свободно {range(new Date(suggest[0]), new Date(suggest[1]))} — предложено ассистентом
                 </button>
               )}
-              {placed.map(({ item: e, s, e: en, lane, lanes }) => {
+              {placed.map(({ item: { e, o, with: also }, s, e: en, lane, lanes }) => {
                 const top = y(s, ds), h = Math.max(18, y(en, ds) - top - 2)
                 const mini = h < 30
+                const w = 100 / lanes
+                const box = { top, height: h, left: `calc(${lane * w}% + 4px)`, width: `calc(${w}% - ${lanes > 1 ? 6 : 8}px)` }
+                const start = new Date(Date.parse(e.start)), end = new Date(Date.parse(e.end))
+                if (o) {
+                  const open = o.mode === 'full' && !!e.id
+                  const tip = `${o.name}: ${e.subject || 'занят'}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${open ? '' : '\nВидна только занятость'}`
+                  const body = <>
+                    <b>{e.subject || 'Занят'}</b>
+                    {!mini && <small className="who-cal">{short(o.name)}{h > 44 ? ` · ${range(start, end)}` : ''}</small>}
+                  </>
+                  const style = { ...box, borderLeftColor: o.color, '--oc': o.color } as React.CSSProperties
+                  return open
+                    ? <button key={`${o.email}${e.id}${e.start}`} className={`ev colleague${mini ? ' mini' : ''}${selected === e.id ? ' sel' : ''}`}
+                        style={style} title={tip} onClick={() => onEvent({ ...e, owner: o.email })}>{body}</button>
+                    : <div key={`${o.email}${e.start}${lane}`} className={`ev colleague busy-only${mini ? ' mini' : ''}`} style={style} title={tip}>{body}</div>
+                }
                 const cls = ['ev',
                   isBank(e) ? 'bank' : isPending(e) ? 'pending' : e.free_busy === 'Free' ? 'free-ev' : e.free_busy === 'Tentative' ? 'tent' : '',
                   mini ? 'mini' : '', e.cancelled ? 'cancelled' : '', selected && e.id === selected ? 'sel' : ''].join(' ')
                 // цвет категории: полоса слева и лёгкая заливка, как категории в Outlook
                 const paint = e.color && !isBank(e) && !isPending(e)
                   ? { borderLeftColor: e.color, background: e.free_busy === 'Tentative' ? undefined : `${e.color}24` } : {}
-                const w = 100 / lanes
-                const start = new Date(Date.parse(e.start)), end = new Date(Date.parse(e.end))
                 return (
                   <button key={(e.id ?? '') + e.start} className={cls} onClick={() => onEvent(e)}
-                    title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${e.online ? `\n${e.online.url}` : ''}`}
-                    style={{ ...paint, top, height: h, left: `calc(${lane * w}% + 4px)`, width: `calc(${w}% - ${lanes > 1 ? 6 : 8}px - ${other.length ? 8 : 0}px)` }}>
+                    title={`${e.subject}\n${range(start, end)}${e.location ? `\n${e.location}` : ''}${e.online ? `\n${e.online.url}` : ''}${also.length ? `\nТакже у: ${also.map(x => x.name).join(', ')}` : ''}`}
+                    style={{ ...paint, ...box }}>
+                    {also.length > 0 && <span className="also">{also.map(x => <i key={x.email} style={{ background: x.color }} />)}</span>}
                     <b>{e.subject || '(без темы)'}</b>
                     {h > 44 && <small>{range(start, end)}{e.location && e.location !== e.online?.label ? ` · ${e.location}` : ''}</small>}
                     {e.online && h > 30 && <JoinLink link={e.online} inButton />}

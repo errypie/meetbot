@@ -18,6 +18,9 @@ BATCH = 500
 LLM_CHECK_TTL = 5
 MY_HOURS_TTL = 600
 PHOTO_TTL = 24 * 3600
+NAME_TTL = 24 * 3600
+NAME_LOOKUPS = 40  # за один запрос не больше стольких обращений к адресной книге
+LOGIN_RE = re.compile(r"[A-Za-z0-9._\\-]+")
 TRIAGE_LLM_TIMEOUT = 30
 PEOPLE_LIMIT = 10
 PHOTO_CACHE = 500
@@ -73,6 +76,7 @@ class Worker:
         self._llm_cache = (0.0, None)
         self._my_hours = (0.0, None)
         self._photos: Dict[str, tuple] = {}
+        self._names: Dict[str, tuple] = {}
         self._triage_lock = threading.Lock()
         self.started_at = time.time()
         self.status: Dict[str, Optional[str]] = {"last_poll": None, "last_error": None, "last_ok": None}
@@ -170,6 +174,8 @@ class Worker:
             out["doc"], out["blocked"] = html_view.text_document(out["body"]), 0
         else:
             out["doc"], out["blocked"] = None, 0
+        self.with_names(out.get("required", []) + out.get("optional", []))
+        self.with_names([out], "organizer", "organizer_name")
         cats_mod.paint(self.categories(), [out])
         return out
 
@@ -283,9 +289,46 @@ class Worker:
         self._photos[key] = (time.time(), found)
         return found
 
+    # --- ФИО вместо логинов ------------------------------------------------------------
+    def names(self, emails: Sequence[str], limit: int = NAME_LOOKUPS) -> Dict[str, str]:
+        """ФИО из адресной книги по адресам: {адрес в нижнем регистре: ФИО}. Кэш на сутки; кого не нашли — пусто."""
+        out, lookups = {}, 0
+        for email in emails:
+            key = (email or "").strip().lower()
+            if not EMAIL_RE.match(key) or key in out:
+                continue
+            hit = self._names.get(key)
+            if hit and time.time() - hit[0] < NAME_TTL:
+                out[key] = hit[1]
+                continue
+            if lookups >= limit:
+                continue
+            lookups += 1
+            try:
+                found = self._call(lambda src: src.search_people(key, 5))
+            except (CalendarError, ValueError):
+                continue  # сбой не кэшируем
+            name = next((p["name"] for p in found if p["email"].lower() == key and not is_login(p.get("name"), key)), "")
+            self._names[key] = (time.time(), name)
+            out[key] = name
+        return out
+
+    def with_names(self, people: List[dict], email_key: str = "email", name_key: str = "name") -> List[dict]:
+        """Подставляет ФИО тем, у кого вместо имени пусто, адрес или логин."""
+        need = [p[email_key] for p in people if p.get(email_key) and is_login(p.get(name_key), p[email_key])]
+        if need:
+            found = self.names(need)
+            for p in people:
+                name = found.get((p.get(email_key) or "").lower())
+                if name and is_login(p.get(name_key), p[email_key]):
+                    p[name_key] = name
+        return people
+
     def invites(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[dict]:
         """Приглашения из базы с пересечениями в моём календаре на текущий момент."""
         items = [_with_link(i, i.get("body") or "") for i in self.db.invites(status, kind)]
+        self.with_names(items, "organizer", "organizer_name")
+        self.with_names(items, "sender", "sender_name")
         requests = [i for i in items if i["kind"] == "request" and i.get("start")]
         if requests:
             begin = min(parse_iso(i["start"]) for i in requests) - timedelta(hours=1)
@@ -305,6 +348,8 @@ class Worker:
         if inv is None:
             raise KeyError(iid)
         _with_link(inv, inv.get("body") or "")
+        self.with_names(inv.get("required", []) + inv.get("optional", []))
+        self.with_names([inv], "organizer", "organizer_name")
         if inv["kind"] != "request" or not inv.get("start"):
             return inv
         s = self.db.settings()
@@ -315,11 +360,14 @@ class Worker:
         mine = self.events(start - timedelta(days=1), start + timedelta(days=int(s["slot_search_days"]) + 1))
         inv["conflicts"] = conflicts(mine, start, end, [inv.get("calendar_id")])
         fb = self._call(lambda src: src.free_busy(people, start, end)) if people else {}
+        known = {p["email"].lower(): p.get("name") or "" for p in inv.get("required", []) + inv.get("optional", [])
+                 if p.get("email")}
         inv["attendees_busy"] = [
-            {"email": email, "error": info.get("error"),
+            {"email": email, "name": known.get(email.lower(), ""), "error": info.get("error"),
              "conflicts": [b for b in info.get("blocks") or [] if b.get("busy_type") not in ("Free",)
                            and parse_iso(b["start"]) < end and parse_iso(b["end"]) > start]}
             for email, info in fb.items()]
+        self.with_names(inv["attendees_busy"])
         own_busy = [e for e in mine if e.get("id") != inv.get("calendar_id")]
         inv["free_slots"] = [] if inv.get("all_day") else self._slots(own_busy, start, end - start, s)
         if inv.get("status") == "new":
@@ -371,8 +419,11 @@ class Worker:
                     outlook_missing=s["work_hours_source"] == "outlook")
 
     def respond(self, iid: int, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
-                proposed_end: Optional[datetime] = None, by: str = "me") -> dict:
-        """Ответ на приглашение в Exchange; приглашение помечается обработанным."""
+                proposed_end: Optional[datetime] = None, by: str = "me", send: bool = True) -> dict:
+        """Ответ на приглашение в Exchange; приглашение помечается обработанным.
+
+        send=False — как «Не отправлять ответ» в Outlook: встреча принимается в моём календаре, организатор
+        письма не получает (комментарий и другое время тогда не к чему приложить)."""
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
@@ -385,6 +436,8 @@ class Worker:
             raise ValueError("Комментарий не длиннее 4000 символов")
         if (proposed_start is None) != (proposed_end is None):
             raise ValueError("Другое время — это и начало, и конец")
+        if not send and (message or proposed_start is not None):
+            raise ValueError("Без отправки ответа нельзя приложить комментарий или другое время")
         if proposed_start is not None:
             if answer == "accept":
                 raise ValueError("Другое время предлагают с ответом «под вопросом» или «отклонить»")
@@ -393,12 +446,12 @@ class Worker:
             if proposed_end <= proposed_start or proposed_end - proposed_start > timedelta(days=1):
                 raise ValueError("Другое время: конец позже начала, не больше суток")
         result = self._call(lambda src: src.respond(inv.get("item_id"), inv.get("calendar_id"), answer, message,
-                                                    proposed_start, proposed_end))
+                                                    proposed_start, proposed_end, send=send))
         answered = {"answer": answer, "at": now_iso(), "message": message or None,
                     "proposed_start": proposed_start.astimezone(timezone.utc).isoformat(timespec="seconds")
                     if proposed_start else None,
                     "proposed_end": proposed_end.astimezone(timezone.utc).isoformat(timespec="seconds")
-                    if proposed_end else None, "by": by}
+                    if proposed_end else None, "by": by, "sent": send}
         return self.db.update_invite(iid, "done", {"my_response": result["my_response"], "answered": answered})
 
     def create_meeting(self, subject: str, start: datetime, end: datetime, attendees: Sequence[str],
@@ -446,7 +499,14 @@ class Worker:
     def shared(self, email: str, start: datetime, end: datetime) -> dict:
         _check_range(start, end)
         email = _emails([email])[0]
-        return self._call(lambda src: src.shared_events(email, start, end))
+        out = dict(self._call(lambda src: src.shared_events(email, start, end)))
+        out["name"] = self.names([email]).get(email.lower(), "")
+        out["events"] = [_with_link(dict(e)) for e in out.get("events") or []]
+        return out
+
+    def my_name(self) -> str:
+        me = self._call(lambda src: src.me())
+        return self.names([me]).get(me.lower(), "")
 
     def rooms(self) -> List[dict]:
         return self._call(lambda src: src.rooms())
@@ -559,3 +619,11 @@ def _check_range(start: datetime, end: datetime) -> None:
         raise ValueError("Конец периода должен быть позже начала")
     if end - start > timedelta(days=MAX_RANGE_DAYS):
         raise ValueError("Период не длиннее {} дней".format(MAX_RANGE_DAYS))
+
+
+def is_login(name: Optional[str], email: str) -> bool:
+    """Вместо ФИО пришёл адрес, логин (IIvanov, SBRF\\IIvanov) или ничего."""
+    n = (name or "").strip()
+    if not n or "@" in n or "\\" in n:
+        return True
+    return n.lower() == email.split("@")[0].lower() or (" " not in n and "," not in n and bool(LOGIN_RE.fullmatch(n)))

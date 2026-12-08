@@ -4,13 +4,20 @@ import { Avatar } from './People'
 import { PersonPicker } from './PersonPicker'
 import { MONTHS, WD_SHORT, addDays, sameDay, startOfWeek } from '../time'
 
-export interface Colleague { email: string; name: string; color: string; on: boolean; error?: string | null; mode?: string }
+export interface Colleague {
+  email: string; name: string; color: string; on: boolean; error?: string | null
+  /** full — видны встречи целиком, busy — только занятость */
+  mode?: string
+  /** почему не открылся календарь целиком (когда mode=busy) */
+  denied?: string
+}
 
 interface Props {
   anchor: Date
   visible: Date[]
   now: Date
   me: string
+  myName?: string
   fake: boolean
   colleagues: Colleague[]
   bankLayer: boolean
@@ -34,7 +41,6 @@ export function Sidebar(p: Props) {
   const first = startOfWeek(month)
   const cells = Array.from({ length: 42 }, (_, i) => addDays(first, i))
   const rows = cells[35].getMonth() === month.getMonth() ? 6 : 5
-  const initials = p.me.split('@')[0].split('.')[0].slice(0, 2).toUpperCase()
 
   return (
     <aside className="side">
@@ -60,10 +66,13 @@ export function Sidebar(p: Props) {
           <div className="cal on"><i className="cdot fill" style={{ color: 'var(--primary-c)' }} /><span className="name">Мой календарь</span></div>
           {p.colleagues.map(c => (
             <div key={c.email} className="cal" role="button" tabIndex={0} onClick={() => p.onToggleColleague(c.email)}
-              title={c.mode === 'busy' ? 'Видна только занятость' : c.email}>
+              title={`${c.name} <${c.email}>\n${c.mode === 'full' ? 'Календарь открыт: видны темы и участники встреч'
+                : c.mode === 'busy' ? `Видна только занятость${c.denied ? ` — ${c.denied}` : ''}` : ''}`}>
               <i className={`cdot${c.on ? ' fill' : ''}`} style={{ color: c.color }} />
               <Avatar p={c} size={20} />
-              <span className="name">{c.name}{c.on && c.error && <span className="err">{c.error}</span>}</span>
+              <span className="name">{c.name}
+                {c.on && c.error ? <span className="err">{c.error}</span>
+                  : c.on && c.mode && <span className="mode">{c.mode === 'full' ? 'встречи целиком' : 'только занятость'}</span>}</span>
               <button className="x" title="Убрать" onClick={ev => { ev.stopPropagation(); p.onRemoveColleague(c.email) }}>×</button>
             </div>
           ))}
@@ -87,8 +96,9 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className="me">
-        <div className="ava">{initials}</div>
-        <div className="who"><b title={p.me}>{p.me || '…'}</b><small>{p.fake ? 'Тестовый календарь' : 'Exchange · синхронизация'}</small></div>
+        <Avatar p={{ email: p.me || '?', name: p.myName ?? '' }} size={32} />
+        <div className="who"><b title={p.me}>{p.myName || p.me || '…'}</b>
+          <small>{p.myName ? p.me : p.fake ? 'Тестовый календарь' : 'Exchange · синхронизация'}</small></div>
       </div>
     </aside>
   )

@@ -93,6 +93,7 @@ aside.side { width: 240px; flex: none; background: rgba(244, 243, 248, .8); bord
 .cal .x { opacity: 0; color: var(--outline); padding: 0 2px }
 .cal:hover .x { opacity: 1 }
 .cal .err { display: block; font-size: 10px; color: var(--error); font-weight: 400 }
+.cal .mode { display: block; font-size: 10px; color: var(--outline); font-weight: 400 }
 .cdot { width: 10px; height: 10px; border-radius: 50%; flex: none; border: 2px solid currentColor }
 .cdot.fill { background: currentColor }
 .add-cal { display: flex; gap: 6px; padding: 4px 4px 0 }
@@ -145,7 +146,13 @@ main.cal-main { flex: 1; display: flex; flex-direction: column; min-width: 0 }
 .ev.free-ev small { display: none }
 .ev.cancelled b { text-decoration: line-through }
 .ev.suggest { background: rgba(201, 247, 210, .35); border: 1px dashed #5fbf76; color: var(--on-green); display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500 }
-.ev.other { background: rgba(255, 231, 204, .55); border-left-color: var(--amber); color: #4a2a00; pointer-events: none; z-index: 1; opacity: .85 }
+.ev.colleague { background: color-mix(in srgb, var(--oc) 14%, #fff); color: var(--on); text-align: left }
+.ev.colleague small, .ev.colleague .who-cal { color: color-mix(in srgb, var(--oc) 70%, #000) }
+.ev.colleague.busy-only { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--oc) 16%, #fff) 0 5px, color-mix(in srgb, var(--oc) 6%, #fff) 5px 10px); cursor: default }
+.ev.colleague.busy-only b { font-weight: 500 }
+.ev .who-cal { display: block; font-size: 11px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.ev .also { position: absolute; top: 4px; right: 4px; display: flex; gap: 2px }
+.ev .also i { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1.5px #fff }
 .now { position: absolute; left: 0; right: 0; z-index: 10; display: flex; align-items: center; pointer-events: none }
 .now i { width: 8px; height: 8px; border-radius: 50%; background: var(--error); margin-left: -4px }
 .now em { flex: 1; height: 1.5px; background: var(--error) }
@@ -185,6 +192,9 @@ aside.insp h2 { font-size: 15px; font-weight: 600 }
 .card.new { border-color: rgba(0, 112, 235, .35) }
 .people { font-size: 12px; color: var(--on-var); line-height: 1.5 }
 .people .busy { color: var(--error) }
+.people .busy + .busy::before { content: ", "; color: var(--on-var) }
+.card .silent { align-self: flex-start; font-size: 12px; padding: 2px 6px; margin: -4px 0 -2px -6px }
+.check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--on-var); cursor: pointer }
 .empty { color: var(--outline); text-align: center; padding: 24px 8px; line-height: 1.5 }
 
 /* панель справа (встреча, планирование, настройки, категории) — календарь остаётся виден */
