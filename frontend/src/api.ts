@@ -238,6 +238,7 @@ export interface SlotsResult {
 
 export interface AssistantDraft {
   subject: string
+  body?: string
   duration: number
   slots: (Slot & { room_name?: string })[]
   attendees: (Person & { tz?: string })[]

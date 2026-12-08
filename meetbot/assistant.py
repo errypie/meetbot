@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import replies
 from .llm import LLMError, SessionGone, transcript
-from .slots import is_busy, local_tz, parse_iso
+from .slots import FREE_TYPES, is_busy, local_tz, parse_iso
 
 WD_NAMES = ("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")
 WD_NOM = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
@@ -429,8 +429,47 @@ def _extract_people(worker, text: str, directory: List[dict]) -> List[dict]:
     return found
 
 
+DAY_WORDS = ("послезавтра", "завтра", "сегодня")
+
+
+def _near(a: str, b: str) -> bool:
+    """Слова совпадают с точностью до одной опечатки: лишняя, пропущенная, заменённая или переставленная буква."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                  and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def _day_word(t: str) -> Optional[str]:
+    """«завтра», «послезавтра» или «сегодня» в запросе — и с опечаткой («зватра», «звтра», «сегоня»)."""
+    words = re.findall(r"[а-я]+", t)
+    for day in DAY_WORDS:
+        if any(w.startswith(day) and not w.startswith("завтрак") for w in words):
+            return day
+    for day in DAY_WORDS:
+        if any(len(w) >= 5 and not w.startswith("завтрак") and _near(w, day) for w in words):
+            return day
+    return None
+
+
 def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int, Optional[int], str]:
     """Возвращает (duration_min, from_dt, days, preferred_hour_from, clean_topic)."""
+    q = _schedule_query(text, now)
+    return q["duration"], q["from"], q["days"], q["pref_hour"], q["topic"]
+
+
+def _schedule_query(text: str, now: datetime) -> dict:
+    """Разбор запроса на встречу: длительность, с какого момента искать, на сколько дней, тема, описание.
+
+    requested — точное время, если его назвали («в 14:00»), или начало поиска для «после 14:00»;
+    exact — время названо точно, а не «после»; dated — день назван явно.
+    """
     t = _norm(text)
     tz = local_tz()
     loc = now.astimezone(tz)
@@ -439,7 +478,12 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
     # длительности, иначе «после 14 часов» превращалось в встречу на 14 часов.
     after = re.search(r"(?:после|позже|не\s+раньше|начиная\s+с|(?<![а-я])с)\s+(\d{1,2})(?:[:.](\d{2}))?"
                       r"(?:\s*(?:час\w*|ч(?![а-я])))?(?![\d:.])", t)
-    t_dur = t[:after.start()] + " " + t[after.end():] if after else t
+    explicit_hm = re.search(r"(?<![а-я])(?:в|на)\s*(\d{1,2})[:.](\d{2})", t)
+    # «в 14», «в 14 часов» — время; «на 15 минут», «на 2 часа» — длительность
+    explicit_h = re.search(r"(?<![а-я])(?:в\s*(\d{1,2})(?:\s*(?:час\w*|ч(?![а-я])))?|на\s*(\d{1,2})(?!\s*[мч]))(?![:\d])", t)
+    t_dur = t
+    for m in sorted((m for m in (after, explicit_hm, explicit_h) if m), key=lambda m: -m.start()):
+        t_dur = t_dur[:m.start()] + " " + t_dur[m.end():]  # «в 10 часов» — это время, а не длительность
 
     duration = 30
     m_min = re.search(r"(\d+)\s*(?:мин|м(?![а-я]))", t_dur)
@@ -458,15 +502,17 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
 
     base_date = loc.date()
     days = 7
-    if "послезавтра" in t:
+    day = _day_word(t)
+    dated = day is not None
+    if day == "послезавтра":
         base_date, days = loc.date() + timedelta(days=2), 1
-    elif "завтра" in t:
+    elif day == "завтра":
         base_date, days = loc.date() + timedelta(days=1), 1
-    elif "сегодня" in t:
+    elif day == "сегодня":
         base_date, days = loc.date(), 1
     elif "следующ" in t and "недел" in t:
         base_date = loc.date() + timedelta(days=7 - loc.weekday())
-        days = 5
+        days, dated = 5, True
     else:
         wd_patterns = [("понедельник", 0), ("вторник", 1), ("сред", 2), ("четверг", 3), ("пятниц", 4)]
         for pat, wd in wd_patterns:
@@ -474,49 +520,143 @@ def _parse_schedule_params(text: str, now: datetime) -> Tuple[int, datetime, int
                 delta = (wd - loc.weekday()) % 7
                 if delta == 0:
                     delta = 7
-                base_date, days = loc.date() + timedelta(days=delta), 1
+                base_date, days, dated = loc.date() + timedelta(days=delta), 1, True
                 break
 
     pref_hour: Optional[int] = None
     pref_min = 0
-    explicit_hm = re.search(r"(?:в|на)\s*(\d{1,2})[:.](\d{2})", t)
-    explicit_h = re.search(r"(?:в|на)\s*(\d{1,2})\s*(?:час\w*|ч\b|:00)?(?![:\d])", t)
+    exact = named = False
     if explicit_hm:
-        pref_hour, pref_min = int(explicit_hm.group(1)), int(explicit_hm.group(2))
+        pref_hour, pref_min, exact = int(explicit_hm.group(1)), int(explicit_hm.group(2)), True
         if pref_hour > 23 or pref_min > 59:
             raise ValueError("Укажите время в формате ЧЧ:ММ")
     elif after and int(after.group(1)) <= 23 and int(after.group(2) or 0) <= 59:
-        pref_hour, pref_min = int(after.group(1)), int(after.group(2) or 0)
+        pref_hour, pref_min, named = int(after.group(1)), int(after.group(2) or 0), True
     elif "после обеда" in t or "во второй половине" in t:
         pref_hour = 13
     elif "вечером" in t or "под вечер" in t:
         pref_hour = 16
     elif "утром" in t or "с утра" in t:
         pref_hour = 9
-    elif explicit_h and 7 <= int(explicit_h.group(1)) <= 22:
-        pref_hour = int(explicit_h.group(1))
+    elif explicit_h and 7 <= int(explicit_h.group(1) or explicit_h.group(2)) <= 22:
+        pref_hour, exact = int(explicit_h.group(1) or explicit_h.group(2)), True
 
     start_h = pref_hour if pref_hour is not None else (0 if base_date > loc.date() else loc.hour)
     from_dt = datetime.combine(base_date, dtime(max(0, min(23, start_h)), pref_min if pref_hour is not None else 0), tz)
+    if pref_hour is not None and not dated and from_dt < loc:
+        from_dt += timedelta(days=1)  # «в 14:00» без дня, а сегодня 14:00 уже прошло — значит, завтра
+    requested = from_dt if (exact or named) and from_dt >= loc else None  # «после обеда» — не точное время
     if from_dt < loc:
         from_dt = loc
 
-    # извлекаем тему («обсудить ...», «по теме ...», «про ...» или фокус-время)
+    # Тема: «название …», «тема …», «обсудить …», «по теме …», «про …»; описание: «описание …», «повестка …».
+    # Каждая часть — до следующей части запроса («описание», «и добавь …», «с /…»).
+    stop = r"(?=\s*(?:[,;.]\s*)?(?:и\s+)?(?:с\s+)?(?:описани|повестк|текст|добав|пригласи|позов|назван|тем[аойу](?![а-я])|участ|/)|$)"
     topic = ""
     if "фокус" in t:
         topic = "Фокус-время"
     else:
-        m_top = re.search(r"(?:обсудить|по теме|на тему|про|по поводу)\s+(.+)$", text.strip(), re.I)
+        m_top = (re.search(r"(?:назван\w*|тем[аойу])\s*[:\-—]?\s+(.+?)" + stop, text.strip(), re.I)
+                 or re.search(r"(?:обсудить|по теме|на тему|(?<![а-яё])про|по поводу)\s+(.+?)" + stop, text.strip(), re.I))
         if m_top:
-            raw_t = m_top.group(1).strip(" .!?«»\"")
+            raw_t = m_top.group(1).strip(" .,!?«»\"")
             if raw_t:
                 topic = raw_t[0].upper() + raw_t[1:]
-    return duration, from_dt, days, pref_hour, topic
+    body = ""
+    m_body = re.search(r"(?:с\s+)?(?:описани\w*|повестк\w*|текст\w*)\s*[:\-—]?\s+(.+?)" + stop, text.strip(), re.I)
+    if m_body:
+        body = m_body.group(1).strip(" ,;«»\"")
+    return {"duration": duration, "from": from_dt, "days": days, "pref_hour": pref_hour, "topic": topic,
+            "body": body[:2000], "requested": requested, "exact": exact, "dated": dated}
+
+
+MONTHS_GEN = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+              "октября", "ноября", "декабря")
+
+
+def _short_name(name: str) -> str:
+    """«Рагулин Владимир Александрович» → «Рагулин В.»."""
+    parts = (name or "").split()
+    return "{} {}.".format(parts[0], parts[1][0]) if len(parts) > 1 and "@" not in parts[0] else (name or "")
+
+
+def _when(dt: datetime, ref: datetime) -> str:
+    """Время слота; день — только если он не тот, что просили."""
+    loc, ref_l = dt.astimezone(local_tz()), ref.astimezone(local_tz())
+    if loc.date() == ref_l.date():
+        return loc.strftime("%H:%M")
+    return "{} {} {}, {}".format(WD_SHORT[loc.weekday()].lower(), loc.day, MONTHS_GEN[loc.month - 1], loc.strftime("%H:%M"))
+
+
+def _busy_reasons(worker, people: List[dict], start: datetime, end: datetime) -> List[str]:
+    """Почему окно [start, end) не подошло: у кого и чем занято, у кого нерабочее время."""
+    try:
+        me = worker._call(lambda src: src.me())
+        emails = [me] + [p["email"] for p in people if p["email"].lower() != me.lower()]
+        fb = {e.lower(): i for e, i in worker.free_busy(emails, start, end).items()}
+    except Exception:  # noqa: BLE001 — объяснение необязательно
+        return []
+    names = {p["email"].lower(): p["name"] for p in people}
+    s = worker.db.settings()
+    my_offset = int(start.astimezone(local_tz()).utcoffset().total_seconds() // 60)
+    out: List[str] = []
+    for email in emails:
+        info = fb.get(email.lower()) or {"error": ""}
+        if "error" in info:
+            continue
+        mine = email.lower() == me.lower()
+        who = "у вас " if mine else _short_name(names.get(email.lower()) or email) + ": "
+        busy = sorted((b for b in info.get("blocks") or [] if b.get("busy_type") not in FREE_TYPES
+                       and parse_iso(b["start"]) < end and parse_iso(b["end"]) > start), key=lambda b: b["start"])
+        if busy:
+            what = ["{}{}–{}{}".format("«{}» ".format(b["subject"].strip()[:60]) if (b.get("subject") or "").strip()
+                                        else "занято ", _hhmm(parse_iso(b["start"])), _hhmm(parse_iso(b["end"])),
+                                        " (под вопросом)" if b.get("busy_type") == "Tentative" else "")
+                    for b in busy[:2]]
+            if len(busy) > 2:
+                what.append("ещё {} {}".format(len(busy) - 2, _plural(len(busy) - 2, "встреча", "встречи", "встреч")))
+            out.append(who + ", ".join(what))
+            continue
+        wh = info.get("working_hours")
+        if s["work_hours_source"] == "outlook" and wh and info.get("work") is not None:
+            if not any(parse_iso(w["start"]) <= start and end <= parse_iso(w["end"]) for w in info["work"]):
+                off = wh.get("utc_offset")
+                zone = "" if off in (None, my_offset) else " по местному времени, UTC{:+g}".format(off / 60)
+                out.append("{}нерабочее время (рабочие часы {}–{}{})".format(who, wh["start"], wh["end"], zone))
+        elif mine:
+            loc_s, loc_e = start.astimezone(local_tz()), end.astimezone(local_tz())
+            if (loc_s.weekday() not in s["work_days"] or loc_s.strftime("%H:%M") < s["work_start"]
+                    or loc_e.strftime("%H:%M") > s["work_end"] or loc_e.date() != loc_s.date()):
+                out.append("вне рабочих часов из настроек ({}–{})".format(s["work_start"], s["work_end"]))
+    return out
+
+
+def _slot_note(worker, q: dict, people: List[dict], first: datetime, duration: int) -> str:
+    """Начало ответа, если назвали время: «В 14:00 все свободны» или «В 14:00 не получится: … Ближайшее — 15:00»."""
+    req = q["requested"]
+    if req is None:
+        return ""
+    label = req.astimezone(local_tz()).strftime("%H:%M")
+    if first == req:
+        if not q["exact"]:
+            return ""
+        return "В {} {}".format(label, "все свободны" if people else "у вас свободно")
+    if q["exact"]:
+        why = _busy_reasons(worker, people, req, req + timedelta(minutes=duration))
+        head = "В {} не получится".format(label)
+    else:
+        day_end = datetime.combine(req.astimezone(local_tz()).date() + timedelta(days=1), dtime(0, 0), local_tz())
+        why = _busy_reasons(worker, people, req, min(first, day_end))
+        head = "С {} до {} нет общего окна".format(label, _when(min(first, day_end), req)) if first < day_end else \
+            "После {} в этот день нет общего окна".format(label)
+    return "{}{}. Ближайшее{} — {}".format(head, ": " + "; ".join(why[:5]) if why else "",
+                                           " общее окно" if people else " свободное время", _when(first, req))
 
 
 def _build_draft_reply(worker, text: str, now: datetime, mentions: List[dict] = (), context: str = "") -> dict:
     directory = _known_directory(worker)
-    duration, from_dt, days, _pref_h, topic = _parse_schedule_params(text, now)
+    q = _schedule_query(text, now)
+    duration, from_dt, days, topic, body = q["duration"], q["from"], q["days"], q["topic"], q["body"]
     # люди, выбранные через «/Фамилия», — точно по адресу; их слова не ищем в адресной книге ещё раз
     people = [{"email": m["email"], "name": m.get("name") or m["email"]} for m in mentions]
     rest = text
@@ -539,6 +679,23 @@ def _build_draft_reply(worker, text: str, now: datetime, mentions: List[dict] = 
             guessed = {em.lower() for em in llm_res["attendees"] if isinstance(em, str)}
             existing = {p["email"].lower() for p in people}
             people.extend(p for p in directory if p["email"].lower() in guessed - existing)
+        if not body and isinstance(llm_res.get("body"), str):
+            body = llm_res["body"].strip()[:2000]
+        # день, который правила не узнали (опечатка, «в четверг на следующей неделе»), — из ответа модели
+        llm_day = llm_res.get("from_date")
+        if not q["dated"] and isinstance(llm_day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", llm_day):
+            try:
+                d = datetime.strptime(llm_day, "%Y-%m-%d").date()
+            except ValueError:
+                d = None
+            today = now.astimezone(local_tz()).date()
+            if d and today <= d <= today + timedelta(days=31):
+                pref = q["requested"] or from_dt
+                from_dt = max(datetime.combine(d, pref.astimezone(local_tz()).time() if q["pref_hour"] is not None
+                                               else dtime(0, 0), local_tz()), now)
+                days = 1
+                if q["requested"] is not None:
+                    q["requested"] = from_dt
 
     is_focus = "фокус" in _norm(text) and not people
     if not people and not is_focus and re.search(r"\bс\s+[А-ЯЁ][а-яё]{2,}", text):
@@ -596,13 +753,20 @@ def _build_draft_reply(worker, text: str, now: datetime, mentions: List[dict] = 
     ]
     tz_note = " с учётом часового пояса" if tz_shifts else ""
     room_note = " и подобрал свободную переговорную" if any(slot.get("room") for slot in slots) else ""
-    reply_text = (
-        "Подобрал свободное время в вашем календаре:"
-        if is_focus or not people
-        else "Нашёл ближайшее общее окно{}{} — проверьте черновик перед отправкой:".format(tz_note, room_note)
-    )
+    note = _slot_note(worker, q, people, parse_iso(slots[0]["start"]), duration)
+    if note:
+        reply_text = "{}.{}{} Проверьте черновик перед отправкой:".format(
+            note, " Учёл часовой пояс участников." if tz_shifts else "",
+            " Подобрал свободную переговорную." if room_note else "")
+    else:
+        reply_text = (
+            "Подобрал свободное время в вашем календаре:"
+            if is_focus or not people
+            else "Нашёл ближайшее общее окно{}{} — проверьте черновик перед отправкой:".format(tz_note, room_note)
+        )
     payload = {
         "subject": topic[:255],
+        "body": body,
         "duration": duration,
         "slots": slots[:3],
         "selected_slot": 0,
@@ -802,7 +966,8 @@ def commit_draft(worker, message_id: int, slot_index: int = 0) -> dict:
                 raise ValueError("Время больше недоступно или занятость не удалось проверить. Подберите новое окно.")
         ev = worker.create_meeting(
             subject=p.get("subject") or "Встреча", start=start, end=end, attendees=attendees,
-            room=room, location=location, online=bool(p.get("online")), free_busy=p.get("free_busy") or "Busy",
+            room=room, location=location, body=p.get("body") or "", online=bool(p.get("online")),
+            free_busy=p.get("free_busy") or "Busy",
         )
         p.update(committed=True, selected_slot=slot_index, event_id=ev.get("id"), committed_slot=slot)
         updated = worker.db.update_chat_message(message_id, p)

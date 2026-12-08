@@ -85,6 +85,7 @@ function DraftCard({ message, busy, onCommit, onEdit, onOpen }: {
       {slot ? <>{longDay(new Date(slot.start))} · {time(slot)}</> : 'Окна не нашлось'} ({draft.duration} мин)
       {!!draft.attendees.length && slot && <span className="ok"> · ✓ Все свободны</span>}
     </p>
+    {draft.body && <p className="draft-body">{draft.body}</p>}
     {!!draft.attendees.length && <div className="assistant-actions">
       {draft.attendees.map(person => <span className="assistant-person" key={person.email} title={person.email}>
         <Avatar p={person} size={22} />{person.name || person.email}{person.tz && <small> ({person.tz})</small>}
@@ -214,7 +215,7 @@ export function AssistantPage(p: Props) {
   const editDraft = (m: Extract<AssistantMessage, { kind: 'draft' }>, slot: number) => {
     const d = m.payload, s = d.slots[slot]
     p.onPlan({
-      subject: d.subject, duration: d.duration,
+      subject: d.subject, duration: d.duration, body: d.body,
       people: d.attendees.map(a => ({ email: a.email, name: a.name || a.email })),
       ...(s ? { manualSlot: { start: new Date(s.start), end: new Date(s.end) } } : { from: new Date(), days: 7 }),
     })

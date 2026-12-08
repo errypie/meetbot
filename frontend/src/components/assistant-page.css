@@ -94,6 +94,7 @@ button.assistant-chip:hover { background: var(--primary-fixed); }
 .assistant-card.draft { background: #fff; box-shadow: 0 4px 18px rgba(0, 112, 235, .08) }
 .draft-when { color: var(--on-var) }
 .draft-when .ok { color: var(--on-green); font-weight: 600 }
+.draft-body { margin: 4px 0 0; color: var(--on-var); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6.5em; overflow: auto }
 .assistant-person { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 20px; border: 1px solid var(--line); background: var(--low); font-size: 13px }
 .assistant-person small { color: var(--on-var) }
 .assistant-room { font-size: 13px }

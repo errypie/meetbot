@@ -14,6 +14,8 @@ export interface PlanPreset {
   optional?: Person[]
   duration?: number
   subject?: string
+  /** Описание встречи (например, из черновика ассистента) */
+  body?: string
   from?: Date
   days?: number
   /** Явно выбранное время (например, кликом по пустой ячейке сетки) */
@@ -98,7 +100,7 @@ export function PlanSheet({ preset, directory, myEvents, myHours, settings, room
   const [online, setOnline] = useState(!preset.manualSlot || !!(preset.people?.length))
   const [adding, setAdding] = useState<false | 'req' | 'opt'>(false)
   const [loading, setLoading] = useState(false)
-  const [body, setBody] = useState(preset.reschedule?.body ?? '')
+  const [body, setBody] = useState(preset.body ?? preset.reschedule?.body ?? '')
   const [freeBusy, setFreeBusy] = useState<FreeBusy>('Busy')
   const [priv, setPriv] = useState(false)
   const [reminder, setReminder] = useState('15')

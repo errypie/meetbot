@@ -19,7 +19,7 @@ from meetbot.app import Handler  # noqa: E402
 from meetbot.db import Database  # noqa: E402
 from meetbot.fake import ME, FakeCalendar  # noqa: E402
 from meetbot.llm import LLMClient  # noqa: E402
-from meetbot.slots import find_free_slots, parse_iso  # noqa: E402
+from meetbot.slots import find_free_slots, local_tz, parse_iso  # noqa: E402
 from meetbot.worker import Worker  # noqa: E402
 
 
@@ -992,6 +992,72 @@ class ServeSession(unittest.TestCase):
         self.assertEqual(self.prompts[-1], "что было утром?")
         with self.assertRaises(SessionGone):
             self.client.session_say("dead", "привет")
+
+
+class DraftTime(unittest.TestCase):
+    """«Поставь в 14:00»: если время занято, ассистент пишет, у кого и чем, а не молча сдвигает встречу."""
+    setUpClass = classmethod(Api.setUpClass.__func__)
+    tearDownClass = classmethod(Api.tearDownClass.__func__)
+    call = Api.call
+    SIDOROV = {"email": "sidorov.mk@sigma.example.ru", "name": "Сидоров Максим", "label": "/Сидоров"}
+    WEEKDAY = ("в понедельник", "во вторник", "в среду", "в четверг", "в пятницу")
+
+    def test_parse_typos_time_and_description(self):
+        from meetbot.assistant import _schedule_query
+        from meetbot.slots import local_tz
+        now = datetime(2026, 12, 8, 17, 40, tzinfo=local_tz())
+        q = _schedule_query("Прошу поставь встречу на зватра в 14:00 название тест описание привет и добавь Рагулина", now)
+        self.assertEqual((q["from"].day, q["from"].hour, q["exact"], q["topic"], q["body"]), (9, 14, True, "Тест", "привет"))
+        q = _schedule_query("поставь на завтра на 15 минут с Петровой", now)  # «на 15» — длительность, не 15:00
+        self.assertEqual((q["duration"], q["from"].hour, q["requested"]), (15, 0, None))
+        q = _schedule_query("встреча послезвтра в 10 часов, повестка: пройтись по задачам", now)
+        self.assertEqual((q["duration"], q["from"].day, q["from"].hour, q["body"]), (30, 10, 10, "пройтись по задачам"))
+        q = _schedule_query("поставь в 14:00 с Петровой", now)  # сегодня 14:00 уже прошло
+        self.assertEqual((q["from"].day, q["from"].hour), (9, 14))
+        self.assertIsNone(_schedule_query("поставь завтра после обеда с Петровой", now)["requested"])
+        self.assertIsNone(_schedule_query("отклони завтрак", now)["requested"])
+
+    def busy_event(self):
+        """Моя встреча в один из ближайших будних дней (не сегодня), с ровного получаса."""
+        tz = local_tz()
+        today = datetime.now(tz).date()
+        start = datetime.combine(today + timedelta(days=1), datetime.min.time(), tz)
+        events = self.call("GET", "/api/events?start={}&end={}".format(
+            urllib.request.quote(start.isoformat()), urllib.request.quote((start + timedelta(days=6)).isoformat())))[1]["events"]
+        for e in events:
+            s = parse_iso(e["start"]).astimezone(tz)
+            if (not e.get("all_day") and not e.get("cancelled") and e.get("free_busy") == "Busy"
+                    and e.get("my_response") != "Decline" and s.weekday() < 5 and s.minute in (0, 30)
+                    and 9 <= s.hour < 17 and (s.date() - today).days < 7):
+                return e, s
+        self.skipTest("в тестовом календаре нет подходящей встречи")
+
+    def test_busy_time_is_explained(self):
+        ev, s = self.busy_event()
+        text = "поставь встречу {} в {} на 30 минут с /Сидоров".format(self.WEEKDAY[s.weekday()], s.strftime("%H:%M"))
+        status, data, _ = self.call("POST", "/api/assistant/chat", {"text": text, "mentions": [self.SIDOROV]})
+        self.assertEqual(status, 200, data)
+        reply = data["reply"]
+        self.assertEqual(reply["kind"], "draft", reply["text"])
+        self.assertTrue(reply["text"].startswith("В {} не получится: у вас «{}»".format(s.strftime("%H:%M"), ev["subject"])),
+                        reply["text"])
+        self.assertIn("Ближайшее общее окно — ", reply["text"])
+        self.assertNotEqual(parse_iso(reply["payload"]["slots"][0]["start"]), s)
+
+    def test_description_goes_into_meeting(self):
+        ev, s = self.busy_event()
+        text = "поставь встречу {} после {} название тест описание привет и добавь /Сидоров".format(
+            self.WEEKDAY[s.weekday()], s.strftime("%H:%M"))
+        status, data, _ = self.call("POST", "/api/assistant/chat", {"text": text, "mentions": [self.SIDOROV]})
+        self.assertEqual(status, 200, data)
+        reply = data["reply"]
+        self.assertEqual((reply["kind"], reply["payload"]["subject"], reply["payload"]["body"]), ("draft", "Тест", "привет"))
+        self.assertIn("нет общего окна", reply["text"])
+        status, done, _ = self.call("POST", "/api/assistant/commit", {"message_id": reply["id"], "slot_index": 0})
+        self.assertEqual(status, 200, done)
+        made = next(e for e in self.fake._created if e["id"] == done["event"]["id"])
+        self.assertTrue(made["_body"].startswith("привет"), made["_body"])
+        self.call("DELETE", "/api/event?id=" + urllib.request.quote(done["event"]["id"]))
 
 
 class ChatReplies(unittest.TestCase):
