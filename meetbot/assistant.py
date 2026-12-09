@@ -6,7 +6,7 @@ from datetime import datetime, time as dtime, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from . import replies, stats as stats_mod, workhours
-from .llm import LLMError, SessionGone, transcript
+from .llm import transcript
 from .slots import FREE_TYPES, is_busy, local_tz, parse_iso
 
 WD_NAMES = ("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")
@@ -25,7 +25,7 @@ EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 # --- единый контекст беседы на день ----------------------------------------------------
 CONTEXT_CHARS = 12000  # сколько последних реплик дня отдаём модели (с конца)
-SESSION_STATE = "assistant_session"  # {day, sid, seen}: живая сессия gigacode-serve на сегодня
+SESSION_STATE = "assistant_session"  # след прежних версий (сессия gigacode-serve): чистим при «Очистить чат»
 SYSTEM_PROMPT = ("Ты — ИИ-ассистент календаря meetbot. Помогаешь сотруднику с встречами: расписание, приглашения, "
                  "свободное время, участники. Отвечай кратко, по-деловому, по-русски. Помни весь сегодняшний "
                  "разговор и опирайся на него, если пользователь ссылается на сказанное раньше.")
@@ -70,53 +70,13 @@ def day_history(worker, now: datetime, before_id: Optional[int] = None, after_id
 
 
 def ask_with_context(worker, prompt: str, now: datetime, user_msg_id: int, timeout: float = 18) -> str:
-    """Вопрос модели с памятью о сегодняшнем разговоре.
-
-    giga-proxy: прошлые реплики дня уходят в messages. gigacode-serve: один живой чат на день — агент сам
-    помнит разговор, а мы досылаем только то, что прошло мимо него (черновики, ответы без модели). Сессия
-    пропала (перезапуск serve) — открываем новую и пересказываем ей весь день.
-    """
-    llm = worker.llm()
-    if llm.backend != "serve":
-        return llm.complete(prompt, SYSTEM_PROMPT, timeout=timeout, history=day_history(worker, now, user_msg_id))
-    day = now.astimezone(local_tz()).date().isoformat()
-    st = worker.db.get_state(SESSION_STATE) or {}
-    for _ in range(2):
-        fresh = st.get("day") != day or not st.get("sid")
-        if fresh:
-            if st.get("sid"):
-                llm.session_close(st["sid"])
-            st = {"day": day, "sid": llm.session_open("meetbot · ассистент · {}".format(day)), "seen": 0}
-            worker.db.set_state(SESSION_STATE, st)
-        missed = day_history(worker, now, user_msg_id, st.get("seen") or 0)
-        text = prompt
-        if missed:
-            text = "Что было в чате без тебя:\n{}\n\n{}".format(transcript(missed), prompt)
-        if fresh:
-            text = "{}\n\n{}".format(SYSTEM_PROMPT, text)
-        try:
-            return llm.session_say(st["sid"], text, timeout=max(timeout, 40))
-        except SessionGone:
-            st = {}
-    raise LLMError("gigacode-serve: не удалось открыть сессию")
-
-
-def _mark_seen(worker, msg_id: int) -> None:
-    """Живая сессия уже знает всё до msg_id включительно — это не нужно пересылать."""
-    st = worker.db.get_state(SESSION_STATE)
-    if st and st.get("sid"):
-        st["seen"] = max(int(st.get("seen") or 0), msg_id)
-        worker.db.set_state(SESSION_STATE, st)
+    """Вопрос модели с памятью о сегодняшнем разговоре: прошлые реплики дня уходят в messages."""
+    return worker.llm().complete(prompt, SYSTEM_PROMPT, timeout=timeout,
+                                 history=day_history(worker, now, user_msg_id))
 
 
 def reset_context(worker) -> None:
-    """«Очистить чат»: забываем и сегодняшнюю сессию gigacode-serve."""
-    st = worker.db.get_state(SESSION_STATE)
-    if st and st.get("sid"):
-        try:
-            worker.llm().session_close(st["sid"])
-        except Exception:  # noqa: BLE001
-            pass
+    """«Очистить чат»: история дня берётся из базы, а она уже очищена. Убираем след старой сессии serve."""
     worker.db.set_state(SESSION_STATE, {})
 
 
@@ -887,7 +847,6 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
             ans = (ask_with_context(worker, prompt, now, user_msg["id"]) or "").strip()
             if ans:
                 bot_msg = worker.db.add_chat_message("assistant", "text", ans)
-                _mark_seen(worker, bot_msg["id"])
                 return {"user": user_msg, "reply": bot_msg}
         except Exception:  # noqa: BLE001
             pass

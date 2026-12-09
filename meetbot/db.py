@@ -24,15 +24,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "jazz_link": "",  # моя постоянная конференция SberJazz: подставляется в новые встречи с видеосвязью  # общий выключатель авто-ответов категорий  # outlook — рабочее время из Outlook людей; settings — часы выше
     "free_slots_count": 5,
     "slot_search_days": 14,
-    # модель: giga-proxy по умолчанию, gigacode-serve по выбору
-    "llm_backend": "proxy",
-    "llm_proxy_url": "http://127.0.0.1:8766/v1",
-    "llm_serve_url": "http://127.0.0.1:8765",
+    # модель: GigaCode встроен в meetbot — нужны только контур и логин, вход один раз в браузере
+    "llm_base": "gigacode.sberbank.ru",
+    "llm_login": "",
     "llm_model": "",
-    "llm_api_key": "",
     "llm_timeout": 120,
 }
-SECRET_SETTINGS = ("llm_api_key",)
+SECRET_SETTINGS: tuple = ()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);

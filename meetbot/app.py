@@ -18,7 +18,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import assistant as assistant_mod, categories as cats_mod, stats as stats_mod
 from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
 from .exchange import CalendarError, NotFound
-from .llm import BACKENDS, LLMError
+from .gigacode import normalize_base
+from .llm import LLMError
 from .slots import local_tz, parse_iso
 from .worker import EMAIL_RE, Worker, hint_for
 
@@ -197,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
         self.worker.db.save_settings(values)
         if any(values.get(k, old[k]) != old[k] for k in ("ews_server", "ews_email", "ca_bundle")):
             self.worker.reset_source()
+        if any(values.get(k, old[k]) != old[k] for k in ("llm_base", "llm_login", "ca_bundle")):
+            self.worker.sync_gigacode()
         self.worker._llm_cache = (0.0, None)
         self.worker._my_hours = (0.0, None)
         self._json(public_settings(self.worker.db.settings()))
@@ -545,12 +548,29 @@ class Handler(BaseHTTPRequestHandler):
         self.worker._llm_cache = (0.0, None)
         self._json(self.worker.check_llm())
 
+    @route("POST", "/api/llm/login")
+    def llm_login(self):
+        """Вход в GigaCode: {base?, login?} сохраняются в настройки; ответ — состояние и ссылка для входа."""
+        b = self.body()
+        values = clean_settings({k: b[k] for k in ("llm_base", "llm_login") if k in b}, self.worker.db.settings())
+        if values:
+            self.worker.db.save_settings(values)
+            self.worker.sync_gigacode()
+        if not self.worker.gigacode.profile.configured:
+            raise ApiError(400, "Укажите контур и логин GigaCode", "invalid_settings")
+        self._json(self.worker.gigacode_login())
+
+    @route("POST", "/api/llm/logout")
+    def llm_logout(self):
+        self._json(self.worker.gigacode_logout())
+
     @route("POST", "/api/llm/test")
     def llm_test(self):
         prompt = str(self.body().get("prompt") or "Ответь одним словом: работает?")[:2000]
         started = datetime.now(timezone.utc)
-        text = self.worker.llm().complete(prompt)
-        self._json({"backend": self.worker.db.settings()["llm_backend"], "response": text,
+        llm = self.worker.llm()
+        text = llm.complete(prompt)
+        self._json({"model": llm.model or None, "response": text,
                     "elapsed_ms": int((datetime.now(timezone.utc) - started).total_seconds() * 1000)})
 
 
@@ -558,13 +578,16 @@ class Handler(BaseHTTPRequestHandler):
 def public_settings(s: dict) -> dict:
     out = {k: v for k, v in s.items() if k not in SECRET_SETTINGS}
     out.update({k + "_set": bool(s[k]) for k in SECRET_SETTINGS})
-    out["llm_backends"] = list(BACKENDS)
     return out
+
+
+# поля прежних версий (giga-proxy и gigacode-serve отдельными сервисами): старая вкладка шлёт их — молча пропускаем
+LEGACY_SETTINGS = {"llm_backend", "llm_backends", "llm_proxy_url", "llm_serve_url", "llm_api_key", "llm_api_key_set"}
 
 
 def clean_settings(body: dict, old: dict) -> dict:
     """Проверенные значения из формы. Неизвестные ключи — ошибка, чтобы фронт не терял поля молча."""
-    unknown = set(body) - set(DEFAULT_SETTINGS) - {k + "_set" for k in SECRET_SETTINGS} - {"llm_backends"}
+    unknown = set(body) - set(DEFAULT_SETTINGS) - {k + "_set" for k in SECRET_SETTINGS} - LEGACY_SETTINGS
     if unknown:
         raise ApiError(400, "Неизвестные настройки: " + ", ".join(sorted(unknown)), "unknown_settings")
     out = {}
@@ -602,11 +625,13 @@ def clean_settings(body: dict, old: dict) -> dict:
         raise ApiError(400, "Рабочий день должен заканчиваться позже, чем начинается", "invalid_settings")
     if merged["work_hours_source"] not in WORK_HOURS_SOURCES:
         raise ApiError(400, "work_hours_source — outlook или settings", "invalid_settings")
-    if merged["llm_backend"] not in BACKENDS:
-        raise ApiError(400, "llm_backend — proxy или serve", "invalid_settings")
-    for key in ("llm_proxy_url", "llm_serve_url"):
-        if not re.match(r"^https?://[^\s/]+", merged[key]):
-            raise ApiError(400, "{} — адрес http(s)://…".format(key), "invalid_settings")
+    if merged["llm_base"]:
+        try:
+            normalize_base(merged["llm_base"])
+        except ValueError as e:
+            raise ApiError(400, str(e), "invalid_settings")
+    if merged["llm_login"] and not re.fullmatch(r"[^\s@]+(@[^\s@]+)?", merged["llm_login"]):
+        raise ApiError(400, "Логин GigaCode — например user@sigma.sbrf.ru", "invalid_settings")
     if merged["jazz_link"] and not (re.fullmatch(r"https://[^\s]+", merged["jazz_link"]) and len(merged["jazz_link"]) <= 500):
         raise ApiError(400, "Ссылка Jazz — адрес https://…, например https://jazz.sberbank.ru/sber-…", "invalid_settings")
     if merged["ews_server"] and not re.fullmatch(r"[a-zA-Z0-9.-]+", merged["ews_server"]):

@@ -57,7 +57,7 @@ paths:
     put:
       tags: [Состояние]
       summary: Изменить настройки
-      description: Можно прислать только изменённые поля. Пустой `llm_api_key` оставляет прежний ключ.
+      description: Можно прислать только изменённые поля. Поля прежних версий (`llm_backend`, `llm_proxy_url` и т. п.) пропускаются.
       requestBody:
         content: {application/json: {schema: {$ref: "#/components/schemas/Settings"}}}
       responses:
@@ -734,10 +734,39 @@ paths:
   /api/llm/check:
     get:
       tags: [Модель]
-      summary: Проверить сервис модели (giga-proxy или gigacode-serve), без запроса к модели
+      summary: Состояние встроенного клиента GigaCode (вход, токен, каталог моделей), без запроса к модели
       responses:
         "200":
           description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/LLMCheck"}}}
+  /api/llm/login:
+    post:
+      tags: [Модель]
+      summary: Войти в GigaCode
+      description: |
+        Сохраняет контур и логин (если присланы). Есть действующий вход — проверяет его; нет — создаёт `device_code`
+        и возвращает `login_url`: её нужно открыть в браузере и войти доменной учёткой. Подтверждение meetbot
+        замечает сам, дальше токен обновляется в фоне.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                llm_base: {type: string, example: gigacode.sberbank.ru}
+                llm_login: {type: string, example: user@sigma.sbrf.ru}
+      responses:
+        "200":
+          description: Состояние входа
+          content: {application/json: {schema: {$ref: "#/components/schemas/LLMCheck"}}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/llm/logout:
+    post:
+      tags: [Модель]
+      summary: Забыть вход в GigaCode
+      responses:
+        "200":
+          description: Состояние входа
           content: {application/json: {schema: {$ref: "#/components/schemas/LLMCheck"}}}
   /api/llm/test:
     post:
@@ -758,7 +787,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  backend: {type: string, enum: [proxy, serve]}
+                  model: {type: string, nullable: true, description: модель из настроек; null — первая из каталога}
                   response: {type: string}
                   elapsed_ms: {type: integer}
         "502": {$ref: "#/components/responses/Error"}
@@ -795,8 +824,7 @@ paths:
     post:
       summary: Отправить сообщение ассистенту
       description: |
-        Контекст общий на весь день: модель видит сегодняшний разговор (giga-proxy — прошлые реплики в messages;
-        gigacode-serve — одна живая сессия на день, после перезапуска serve пересказываем ей день).
+        Контекст общий на весь день: прошлые реплики сегодняшнего разговора уходят модели в messages.
         «Поставь встречу завтра после 14:00 с /Лыковым» — черновик с окнами, где свободны все участники.
       requestBody:
         required: true
@@ -1114,14 +1142,18 @@ components:
     LLMCheck:
       type: object
       properties:
-        backend: {type: string, enum: [proxy, serve]}
-        url: {type: string}
-        reachable: {type: boolean}
+        state: {type: string, enum: [ready, needs_login, not_configured, error, idle]}
         ready: {type: boolean}
+        reachable: {type: boolean, description: контур ответил (вход выполнен или ждёт подтверждения)}
+        base: {type: string, nullable: true}
+        login: {type: string, nullable: true}
+        model: {type: string, nullable: true}
+        models: {type: array, nullable: true, items: {type: string}}
+        login_url: {type: string, nullable: true, description: ссылка для входа, пока state = needs_login}
+        seconds_left: {type: integer, nullable: true, description: сколько ещё живёт токен}
         error: {type: string, nullable: true}
         hint: {type: string, nullable: true}
         latency_ms: {type: integer}
-        models: {type: array, nullable: true, items: {type: string}}
     Health:
       type: object
       properties:
@@ -1167,11 +1199,7 @@ components:
         jazz_link: {type: string, description: "моя постоянная конференция SberJazz (https://…); подставляется в новые встречи с online: true"}
         free_slots_count: {type: integer, minimum: 1, maximum: 20}
         slot_search_days: {type: integer, minimum: 1, maximum: 31}
-        llm_backend: {type: string, enum: [proxy, serve], default: proxy}
-        llm_proxy_url: {type: string, default: "http://127.0.0.1:8766/v1"}
-        llm_serve_url: {type: string, default: "http://127.0.0.1:8765"}
-        llm_model: {type: string, description: пусто — модель по умолчанию прокси}
-        llm_api_key: {type: string, writeOnly: true, description: ключ giga-proxy, если он запущен с --api-key}
-        llm_api_key_set: {type: boolean, readOnly: true}
+        llm_base: {type: string, default: gigacode.sberbank.ru, description: контур GigaCode}
+        llm_login: {type: string, description: "логин GigaCode, например user@sigma.sbrf.ru"}
+        llm_model: {type: string, description: пусто — первая модель каталога контура}
         llm_timeout: {type: integer, minimum: 5, maximum: 1800}
-        llm_backends: {type: array, readOnly: true, items: {type: string}}

@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from . import categories as cats_mod, html_view, links, stats as stats_mod, workhours
 from .db import Database, now_iso
 from .exchange import CalendarError
+from .gigacode import GigaCode, GigaCodeError, Profile, import_existing_login
 from .llm import LLMClient
 from .slots import busy_blocks, conflicts, find_free_slots, parse_iso
 
@@ -24,6 +25,8 @@ LINK_LOOKUPS = 60      # не больше стольких описаний з�
 NAME_LOOKUPS = 40  # за один запрос не больше стольких обращений к адресной книге
 LOGIN_RE = re.compile(r"[A-Za-z0-9._\\-]+")
 TRIAGE_LLM_TIMEOUT = 30
+GIGACODE_STATE = "gigacode"   # профиль входа в GigaCode с device_code (токен — только в памяти)
+GIGACODE_IMPORTED = "gigacode_imported"   # вход с этой машины уже искали — второй раз не ищем
 PEOPLE_LIMIT = 10
 PHOTO_CACHE = 500
 MAX_PEOPLE = 30
@@ -49,9 +52,12 @@ HINTS = {
         (r"Throttl|ErrorServerBusy|\b429\b", "Exchange ограничивает частоту запросов. Увеличьте интервал опроса."),
     ],
     "llm": [
-        (r"недоступен|Connection refused|Errno 61|Errno 111", "Сервис модели не запущен или адрес указан неверно."),
-        (r"needs_login|не вошёл|Войдите", "Прокси ждёт входа в GigaCode: откройте его страницу и войдите."),
-        (r"\b401\b|invalid_api_key", "Неверный ключ доступа к сервису модели."),
+        (r"не настроен", "Укажите контур и логин: Настройки → GigaCode."),
+        (r"Вход в GigaCode не выполнен|Подтвердите вход|Войдите", "Войдите в GigaCode: Настройки → GigaCode → «Войти в GigaCode» и подтвердите вход в браузере."),
+        (r"missing required claims", "Контур не принял поля запроса токена. Обновите meetbot или сообщите разработчику."),
+        (r"CERTIFICATE_VERIFY_FAILED|certificate verify", "Не проверен сертификат GigaCode. Укажите корневой сертификат компании в настройках Exchange — он общий."),
+        (r"недоступен|Connection refused|Errno 61|Errno 111|getaddrinfo|nodename nor servname|timed out",
+         "Контур GigaCode не отвечает. Проверьте адрес контура, VPN и прокси (HTTPS_PROXY)."),
     ],
 }
 
@@ -78,6 +84,9 @@ class Worker:
         self._source_lock = threading.Lock()
         self._wake = threading.Event()
         self._llm_cache = (0.0, None)
+        self.gigacode = GigaCode(Profile.from_dict(db.get_state(GIGACODE_STATE) or {}),
+                                 on_profile_change=lambda p: self.db.set_state(GIGACODE_STATE, p.to_dict()))
+        self.sync_gigacode()
         self._my_hours = (0.0, None)
         self._photos: Dict[str, tuple] = {}
         self._names: Dict[str, tuple] = {}
@@ -132,6 +141,52 @@ class Worker:
 
     def start(self) -> None:
         threading.Thread(target=self._poll_loop, name="invites-poll", daemon=True).start()
+        self.gigacode.start_background()
+
+    # --- GigaCode ------------------------------------------------------------------
+    def sync_gigacode(self) -> None:
+        """Контур, логин и корневой сертификат из настроек → встроенный клиент GigaCode."""
+        s = self.db.settings()
+        try:
+            self.gigacode.configure(s["llm_base"], s["llm_login"], ca_file=s["ca_bundle"])
+        except ValueError:
+            self.gigacode.configure("", "", ca_file=s["ca_bundle"])
+        self._llm_cache = (0.0, None)
+
+    def import_gigacode_login(self) -> bool:
+        """Первый запуск: подхватить вход giga-proxy или CLI gigacode с этой машины, чтобы не входить заново."""
+        if self.db.get_state(GIGACODE_IMPORTED) or self.gigacode.profile.device_code:
+            return False
+        self.db.set_state(GIGACODE_IMPORTED, True)
+        found = import_existing_login()
+        s = self.db.settings()
+        if found.get("login") and not s["llm_login"]:
+            self.db.save_settings({key: found[k] for k, key in (("base", "llm_base"), ("login", "llm_login"))
+                                   if found.get(k)})
+            self.sync_gigacode()
+        if not found.get("device_code"):
+            return False
+        self.gigacode.use_device_code(found["device_code"], **{k: found[k] for k in
+                                      ("plugin_version", "env_name", "env_version") if k in found})
+        return True
+
+    def gigacode_login(self) -> dict:
+        """«Войти»: уже есть вход — проверяем его; нет — ссылка для входа в браузере."""
+        gc = self.gigacode
+        if gc.profile.device_code:
+            try:
+                gc.token(force=True)
+                gc.config(force=True)
+            except GigaCodeError as e:
+                if not e.needs_login:
+                    return self.check_llm(fresh=True)
+        if gc.status()["state"] != "ready":
+            gc.start_login()
+        return self.check_llm(fresh=True)
+
+    def gigacode_logout(self) -> dict:
+        self.gigacode.logout()
+        return self.check_llm(fresh=True)
 
     def wake(self) -> None:
         self._wake.set()
@@ -318,7 +373,7 @@ class Worker:
         error = ""
         if prompt and use_llm:
             try:
-                llm = LLMClient.from_settings(self.db.settings(), timeout=TRIAGE_LLM_TIMEOUT)
+                llm = self.llm(timeout=TRIAGE_LLM_TIMEOUT)
                 cat = cats_mod.parse_llm(llm.complete(prompt), cats)
                 why = "так решила модель" if cat else ""
             except Exception as e:  # noqa: BLE001 — без модели остаёмся без категории
@@ -1033,14 +1088,15 @@ class Worker:
             for e, i in fb.items()]}
 
     # --- состояние --------------------------------------------------------------
-    def llm(self) -> LLMClient:
-        return LLMClient.from_settings(self.db.settings())
+    def llm(self, timeout: Optional[float] = None) -> LLMClient:
+        s = self.db.settings()
+        return LLMClient(self.gigacode, s["llm_model"], timeout if timeout is not None else float(s["llm_timeout"]))
 
-    def check_llm(self) -> dict:
+    def check_llm(self, fresh: bool = False) -> dict:
         at, cached = self._llm_cache
-        if cached and time.time() - at < LLM_CHECK_TTL:
+        if cached and not fresh and time.time() - at < LLM_CHECK_TTL:
             return cached
-        out = LLMClient.from_settings(self.db.settings(), timeout=10).check()
+        out = self.llm(timeout=10).check()
         out["hint"] = hint_for("llm", out["error"])
         self._llm_cache = (time.time(), out)
         return out

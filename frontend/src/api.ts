@@ -222,15 +222,20 @@ export interface InviteDetail extends Invite {
   free_slots: Slot[]
 }
 
+/** Встроенный клиент GigaCode: вход по ссылке в браузере, дальше токен обновляется сам. */
 export interface LLMCheck {
-  backend: 'proxy' | 'serve'
-  url: string
-  reachable: boolean
+  state: 'ready' | 'needs_login' | 'not_configured' | 'error' | 'idle'
   ready: boolean
+  reachable: boolean
+  base: string | null
+  login: string | null
+  model: string | null
+  models: string[] | null
+  login_url: string | null
+  seconds_left: number | null
   error: string | null
   hint: string | null
   latency_ms?: number
-  models: string[] | null
 }
 
 export interface Health {
@@ -266,14 +271,10 @@ export interface Settings {
   jazz_link: string
   free_slots_count: number
   slot_search_days: number
-  llm_backend: 'proxy' | 'serve'
-  llm_proxy_url: string
-  llm_serve_url: string
+  llm_base: string
+  llm_login: string
   llm_model: string
-  llm_api_key?: string
-  llm_api_key_set?: boolean
   llm_timeout: number
-  llm_backends?: string[]
 }
 
 export interface RoomList { email: string; name: string; rooms: { email: string; name: string }[] }
@@ -498,6 +499,8 @@ export const api = {
   rooms: () => req<{ lists: RoomList[] }>('GET', '/api/rooms'),
   people: (query: string) => req<{ people: DirectoryPerson[] }>('GET', `/api/people${q({ q: query })}`),
   llmCheck: () => req<LLMCheck>('GET', '/api/llm/check'),
+  llmLogin: (llm_base: string, llm_login: string) => req<LLMCheck>('POST', '/api/llm/login', { llm_base, llm_login }),
+  llmLogout: () => req<LLMCheck>('POST', '/api/llm/logout'),
 }
 
 export const BANK_CATEGORY = 'Общебанковское'

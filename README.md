@@ -8,8 +8,8 @@
 ## Из чего состоит
 
 ```text
-Exchange (EWS, Kerberos/KCM) ──> meetbot :8780 ──> giga-proxy :8766       (по умолчанию)
-                                 API, база,     └─> gigacode-serve :8765   (по выбору)
+Exchange (EWS, Kerberos/KCM) ──> meetbot :8780 ──> https://<контур GigaCode>/api/v2/chat/completions
+                                 API, база,         (встроенный клиент: вход, токен, каталог моделей)
                                  опрос приглашений
 ```
 
@@ -24,7 +24,8 @@ Exchange (EWS, Kerberos/KCM) ──> meetbot :8780 ──> giga-proxy :8766     
 | `meetbot/html_view.py` | Описание встречи как в Outlook: очистка HTML, встроенные картинки, скрытые картинки из интернета (из mail-tools) |
 | `meetbot/workhours.py` | Рабочее время из Outlook: разбор ответа Exchange, пояса Windows с летним временем, рабочие интервалы |
 | `meetbot/worker.py` | Фоновый опрос приглашений, операции для API, подсказки к ошибкам |
-| `meetbot/llm.py` | Клиент модели: giga-proxy (`/v1/chat/completions`) или gigacode-serve (`/api/chat`) |
+| `meetbot/gigacode.py` | GigaCode внутри meetbot: вход по ссылке, свежий токен, каталог моделей, чат в формате OpenAI |
+| `meetbot/llm.py` | Клиент модели для ассистента: `complete(prompt, system, history)` и `chat({messages})` поверх `gigacode.py` |
 | `meetbot/db.py` | SQLite: настройки, приглашения (дедуп по Message-ID), состояние опроса, ошибки |
 | `meetbot/app.py` | HTTP API |
 | `openapi.yaml` | Контракт API для фронта |
@@ -159,15 +160,24 @@ KRB5CCNAME=KCM: .venv/bin/python -m meetbot
 
 ## Модель
 
-По умолчанию запросы идут через [giga-proxy](https://github.com/errypie/giga-proxy) прямо в модель.
-Если ассистенту понадобятся инструменты агента (например, читать протоколы и сторей из файлов), в настройках можно
-выбрать gigacode-serve:
+GigaCode встроен в meetbot (`meetbot/gigacode.py`): отдельные giga-proxy и gigacode-serve, другие порты и CLI
+`gigacode` не нужны. Запросы уходят прямо в контур в формате OpenAI `chat/completions`.
 
-```json
-{"llm_backend": "serve", "llm_serve_url": "http://127.0.0.1:8765"}
-```
+1. В «Настройки → GigaCode» укажите контур (по умолчанию `gigacode.sberbank.ru`) и логин (`user@sigma.sbrf.ru`).
+2. Нажмите «Войти в GigaCode» и подтвердите вход доменной учёткой на открывшейся странице. meetbot сам заметит,
+   что вход подтверждён.
+3. Дальше токен (живёт около 10 минут) обновляется в фоне, браузер больше не нужен. Модель — первая из
+   каталога контура или выбранная в настройках.
 
-Проверка сервиса модели: `GET /api/llm/check`. Пробный запрос: `POST /api/llm/test`.
+Если на машине уже был вход в giga-proxy (`~/.gigacode-proxy/state.json`) или в CLI gigacode
+(`~/.gigacode/device_id`), meetbot при первом запуске возьмёт его и входить заново не придётся.
+
+`device_code` входа хранится в базе meetbot (`meet_data/`, каталог 0700), токен — только в памяти. Ни то ни другое
+не попадает в логи и ответы API. Корневой сертификат компании берётся из настроек Exchange (`ca_bundle`),
+прокси из окружения (`HTTPS_PROXY`) учитывается, редиректы от контура не выполняются.
+
+API: `GET /api/llm/check` — состояние входа и каталог моделей, `POST /api/llm/login` — ссылка для входа,
+`POST /api/llm/logout` — забыть вход, `POST /api/llm/test` — пробный запрос.
 
 ## Что дальше
 

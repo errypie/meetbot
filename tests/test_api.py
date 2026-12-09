@@ -13,14 +13,17 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from meetbot import categories as cats, stats, workhours  # noqa: E402
 from meetbot.app import Handler  # noqa: E402
 from meetbot.db import Database  # noqa: E402
 from meetbot.fake import ME, FakeCalendar  # noqa: E402
-from meetbot.llm import LLMClient  # noqa: E402
+from meetbot.gigacode import GigaCode, GigaCodeError  # noqa: E402
+from meetbot.llm import LLMClient, LLMError  # noqa: E402
 from meetbot.slots import find_free_slots, local_tz, parse_iso  # noqa: E402
 from meetbot.worker import Worker  # noqa: E402
+from fake_gigacode import FakeBackend  # noqa: E402
 
 
 class Api(unittest.TestCase):
@@ -55,7 +58,7 @@ class Api(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["exchange"]["state"], "ok")
         self.assertTrue(data["exchange"]["fake"])
-        self.assertEqual(data["llm"]["backend"], "proxy")
+        self.assertEqual(data["llm"]["state"], "not_configured")  # логин GigaCode ещё не задан
         self.assertIn("hint", data["llm"])
 
     def test_events_period_and_detail(self):
@@ -351,19 +354,38 @@ class Api(unittest.TestCase):
 
     def test_settings(self):
         status, data, _ = self.call("GET", "/api/settings")
-        self.assertEqual(data["llm_backend"], "proxy")
-        self.assertNotIn("llm_api_key", data)
-        self.assertFalse(data["llm_api_key_set"])
-        status, data, _ = self.call("PUT", "/api/settings", {"llm_backend": "serve", "llm_api_key": "k",
-                                                             "work_days": [4, 0, 0]})
-        self.assertEqual(status, 200, data)
-        self.assertEqual(data["llm_backend"], "serve")
-        self.assertTrue(data["llm_api_key_set"])
-        self.assertEqual(data["work_days"], [0, 4])
-        self.call("PUT", "/api/settings", {"llm_backend": "proxy", "work_days": [0, 1, 2, 3, 4]})
-        for bad in ({"work_start": "19:00"}, {"llm_backend": "gpt"}, {"poll_seconds": 1}, {"nope": 1},
-                    {"ews_server": "https://x"}, {"polling_enabled": "yes"}):
+        self.assertEqual(data["llm_base"], "gigacode.sberbank.ru")
+        self.assertNotIn("llm_backend", data)
+        status, data, _ = self.call("PUT", "/api/settings", {"llm_login": "user@sigma.sbrf.ru", "work_days": [4, 0, 0],
+                                                             "llm_backend": "proxy", "llm_api_key_set": False})
+        self.assertEqual(status, 200, data)  # поля прежних версий от старой вкладки не мешают
+        self.assertEqual((data["llm_login"], data["work_days"]), ("user@sigma.sbrf.ru", [0, 4]))
+        self.call("PUT", "/api/settings", {"llm_login": "", "work_days": [0, 1, 2, 3, 4]})
+        for bad in ({"work_start": "19:00"}, {"llm_base": "http://evil.example"}, {"llm_login": "a b"},
+                    {"poll_seconds": 1}, {"nope": 1}, {"ews_server": "https://x"}, {"polling_enabled": "yes"}):
             self.assertEqual(self.call("PUT", "/api/settings", bad)[0], 400, bad)
+
+    def test_gigacode_login_api(self):
+        backend = FakeBackend().start()
+        self.addCleanup(backend.server_close)
+        self.addCleanup(backend.shutdown)
+        try:
+            status, data, _ = self.call("POST", "/api/llm/login", {"llm_base": backend.base,
+                                                                   "llm_login": "user@sigma.sbrf.ru"})
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["state"], "needs_login")
+            self.assertIn("/connect?code=", data["login_url"])
+            self.assertEqual(self.worker.db.get_state("gigacode")["device_code"], self.worker.gigacode.profile.device_code)
+            urllib.request.urlopen(data["login_url"]).read()
+            status, data, _ = self.call("GET", "/api/llm/check")
+            self.assertTrue(data["ready"], data)
+            self.assertEqual(data["models"], ["Fake-1", "Fake-2"])
+            status, data, _ = self.call("POST", "/api/llm/test", {"prompt": "работает?"})
+            self.assertEqual((status, data["response"]), (200, "echo: работает?"))
+            status, data, _ = self.call("POST", "/api/llm/logout")
+            self.assertEqual(data["state"], "needs_login")
+        finally:
+            self.call("PUT", "/api/settings", {"llm_base": "gigacode.sberbank.ru", "llm_login": ""})
 
     def test_host_and_cors(self):
         self.assertEqual(self.call("GET", "/api/health", headers={"Host": "evil.example"})[0], 403)
@@ -699,46 +721,96 @@ class WorkHoursTest(unittest.TestCase):
         self.assertEqual(wh["tz"], self.BERLIN)
 
 
-class LLMClientTest(unittest.TestCase):
-    """Оба бэкенда модели на имитациях: giga-proxy (OpenAI) и gigacode-serve (/api/chat)."""
+class GigaCodeTest(unittest.TestCase):
+    """Встроенный клиент GigaCode против имитации контура: вход по ссылке, токен, каталог, чат OpenAI."""
 
     def setUp(self):
-        class H(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def _j(self, obj):
-                body = json.dumps(obj).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_GET(self):
-                self._j({"ok": True, "state": "ready"} if self.path == "/health" else {"data": [{"id": "M1"}]})
-
-            def do_POST(self):
-                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path == "/v1/chat/completions":
-                    return self._j({"choices": [{"message": {"content": "proxy:" + data["messages"][-1]["content"]}}]})
-                self._j({"response": "serve:" + data["prompt"]})
-
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-        self.url = "http://127.0.0.1:{}".format(self.srv.server_port)
+        self.backend = FakeBackend().start()
+        self.saved = []
+        self.gc = GigaCode(on_profile_change=self.saved.append)
+        self.gc.configure(self.backend.base, "user@sigma.sbrf.ru")
 
     def tearDown(self):
-        self.srv.shutdown()
-        self.srv.server_close()
+        self.backend.shutdown()
+        self.backend.server_close()
 
-    def test_backends(self):
-        proxy = LLMClient("proxy", proxy_url=self.url + "/v1")
-        self.assertEqual(proxy.complete("hi"), "proxy:hi")
-        check = proxy.check()
-        self.assertTrue(check["ready"])
-        self.assertEqual(check["models"], ["M1"])
-        self.assertEqual(LLMClient("serve", serve_url=self.url).complete("hi"), "serve:hi")
+    def test_login_token_models_and_chat(self):
+        with self.assertRaises(GigaCodeError) as cm:
+            self.gc.token()
+        self.assertTrue(cm.exception.needs_login)
+        url = self.gc.start_login()
+        self.assertIn("/connect?code=", url)
+        code = self.gc.profile.device_code
+        self.assertEqual(len(code), 64)
+        self.assertEqual(self.saved[-1].device_code, code)  # meetbot хранит device_code в базе
+        st = self.gc.status()
+        self.assertEqual(st["state"], "needs_login")
+        self.assertNotIn(code, json.dumps({k: v for k, v in st.items() if k != "login_url"}))
+        urllib.request.urlopen(url).read()  # пользователь вошёл в браузере
+        self.assertEqual(self.gc.models(), ["Fake-1", "Fake-2"])
+        self.assertEqual(self.gc.status()["state"], "ready")
+        client = LLMClient(self.gc)
+        self.assertEqual(client.complete("привет", "ты ассистент", history=[
+            {"role": "user", "content": "раньше"}, {"role": "assistant", "content": "ответ"},
+            {"role": "tool", "content": "мимо"}]), "echo: привет")
+        body = self.backend.chat_bodies[-1]
+        self.assertEqual(body["model"], "Fake-1")  # «default» → первая модель каталога
+        self.assertEqual([m["role"] for m in body["messages"]], ["system", "user", "assistant", "user"])
+        self.assertFalse(body["stream"])
+        self.assertEqual(self.backend.auth_bodies[-1]["login"], "user@sigma.sbrf.ru")
+        out = client.chat({"model": "Fake-2", "messages": [{"role": "user", "content": "x"}], "temperature": 0})
+        self.assertEqual(out["choices"][0]["message"]["content"], "echo: x")
+        self.assertEqual((self.backend.chat_bodies[-1]["model"], self.backend.chat_bodies[-1]["temperature"]),
+                         ("Fake-2", 0))
+        self.backend.revoke_next_chat = True  # токен отозвали раньше срока: обновим и повторим
+        self.assertEqual(client.complete("снова"), "echo: снова")
+        self.assertTrue(client.check()["ready"])
+
+    def test_account_change_needs_new_login_and_logout(self):
+        self.gc.start_login()
+        code = self.gc.profile.device_code
+        self.gc.configure(self.backend.base, "USER@sigma.sbrf.ru")  # тот же логин другим регистром
+        self.assertEqual(self.gc.profile.device_code, code)
+        self.gc.configure(self.backend.base, "other@sigma.sbrf.ru")
+        self.assertEqual(self.gc.profile.device_code, "")
+        self.gc.use_device_code("abc")
+        self.gc.logout()
+        self.assertEqual(self.gc.profile.device_code, "")
+        with self.assertRaises(LLMError) as cm:
+            LLMClient(self.gc).complete("x")
+        self.assertIn("«Войти»", str(cm.exception))
+
+    def test_worker_imports_existing_login_once(self):
+        from meetbot import worker as wmod
+        w = Worker(Database(os.path.join(tempfile.mkdtemp(), "m.db")), FakeCalendar)
+        orig = wmod.import_existing_login
+        wmod.import_existing_login = lambda: {"base": self.backend.base, "login": "u@x", "device_code": "d" * 64}
+        try:
+            self.assertTrue(w.import_gigacode_login())
+            self.assertFalse(w.import_gigacode_login())  # второй раз не ищем
+        finally:
+            wmod.import_existing_login = orig
+        self.assertEqual((w.db.settings()["llm_base"], w.db.settings()["llm_login"]), (self.backend.base, "u@x"))
+        again = Worker(w.db, FakeCalendar)  # перезапуск meetbot: вход сохранился в базе
+        self.assertEqual(again.gigacode.profile.device_code, "d" * 64)
+        self.assertEqual(again.gigacode.profile.login, "u@x")
+
+    def test_base_and_import(self):
+        from meetbot.gigacode import import_existing_login, normalize_base
+        self.assertEqual(normalize_base("gigacode.sberbank.ru/api/v2/config"), "https://gigacode.sberbank.ru")
+        for bad in ("http://evil.example", "https://u:p@x.ru", ""):
+            with self.assertRaises(ValueError):
+                normalize_base(bad)
+        d = tempfile.mkdtemp()
+        proxy, cli = os.path.join(d, "state.json"), os.path.join(d, "device_id")
+        self.assertEqual(import_existing_login(proxy, cli), {})
+        with open(cli, "w") as f:
+            f.write("c" * 64 + "\n")
+        self.assertEqual(import_existing_login(proxy, cli), {"device_code": "c" * 64})
+        with open(proxy, "w") as f:
+            json.dump({"base": "https://g.example", "login": "u@x", "device_code": "p" * 64, "insecure": True}, f)
+        self.assertEqual(import_existing_login(proxy, cli), {"base": "https://g.example", "login": "u@x",
+                                                             "device_code": "p" * 64})
 
 
 if __name__ == "__main__":
@@ -850,7 +922,7 @@ class Mentions(unittest.TestCase):
 
 
 class DayContext(unittest.TestCase):
-    """Единый контекст на день: прокси получает историю, gigacode-serve — одна живая сессия."""
+    """Единый контекст на день: прошлые реплики дня уходят модели в messages."""
 
     def setUp(self):
         self.worker = Worker(Database(os.path.join(tempfile.mkdtemp(), "m.db")), FakeCalendar)
@@ -863,138 +935,16 @@ class DayContext(unittest.TestCase):
         from meetbot import assistant
         seen = {}
 
-        class Proxy:
-            backend = "proxy"
-
+        class Model:
             def complete(self, prompt, system="", timeout=None, history=None):
                 seen.update(prompt=prompt, history=history, system=system)
                 return "ok"
-        self.worker.llm = lambda: Proxy()
+        self.worker.llm = lambda: Model()
         now = datetime.now(timezone.utc)
         self.assertEqual(assistant.ask_with_context(self.worker, "вопрос", now, self.q["id"]), "ok")
         self.assertEqual([h["role"] for h in seen["history"]], ["user", "assistant"])
         self.assertIn("Петровой Анной", seen["history"][1]["content"])
         self.assertIn("разговор", seen["system"])
-
-    def test_serve_reuses_day_session_and_recovers(self):
-        from meetbot import assistant
-        from meetbot.llm import SessionGone
-        calls = {"open": 0, "said": []}
-
-        class Serve:
-            backend = "serve"
-            gone = False
-
-            def session_open(self, title):
-                calls["open"] += 1
-                return "sid{}".format(calls["open"])
-
-            def session_close(self, sid):
-                pass
-
-            def session_say(self, sid, text, timeout=None):
-                if Serve.gone:
-                    Serve.gone = False
-                    raise SessionGone("нет сессии")
-                calls["said"].append((sid, text))
-                return "ответ"
-        self.worker.llm = lambda: Serve()
-        now = datetime.now(timezone.utc)
-        assistant.ask_with_context(self.worker, "вопрос 1", now, self.q["id"])
-        sid, first = calls["said"][0]
-        self.assertIn("Петровой Анной", first)  # день пересказан новой сессии
-        bot = self.worker.db.add_chat_message("assistant", "text", "ответ")
-        assistant._mark_seen(self.worker, bot["id"])
-        q2 = self.worker.db.add_chat_message("user", "text", "ещё вопрос")
-        assistant.ask_with_context(self.worker, "вопрос 2", now, q2["id"])
-        self.assertEqual(calls["open"], 1)
-        self.assertEqual(calls["said"][1], (sid, "вопрос 2"))  # уже знает разговор — ничего не досылаем
-        Serve.gone = True  # serve перезапустили
-        q3 = self.worker.db.add_chat_message("user", "text", "и ещё")
-        assistant.ask_with_context(self.worker, "вопрос 3", now, q3["id"])
-        self.assertEqual(calls["open"], 2)
-        self.assertIn("Петровой Анной", calls["said"][2][1])
-        assistant.reset_context(self.worker)
-        self.assertEqual(self.worker.db.get_state(assistant.SESSION_STATE), {})
-
-
-class SSE(unittest.TestCase):
-    def test_parse_events(self):
-        from meetbot.llm import _sse_events
-        raw = [b"retry: 3000\n", b"\n", b"id: 5\n", b"event: turn_complete\n",
-               b'data: {"id": 5, "type": "turn_complete", "data": {"promptId": "p"}}\n', b"\n", b": ping\n", b"\n"]
-        events = list(_sse_events(raw))
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["data"]["promptId"], "p")
-
-
-class ServeSession(unittest.TestCase):
-    """Клиент живой сессии против заглушки gigacode-serve: POST /session, /prompt и поток /events."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.prompts = []
-
-        class Fake(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def _json(self, code, obj):
-                body = json.dumps(obj).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_POST(self):
-                data = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-                if self.path == "/session":
-                    return self._json(200, {"sessionId": "s1"})
-                if self.path == "/session/s1/prompt":
-                    cls.prompts.append(data["prompt"][0]["text"])
-                    return self._json(202, {"promptId": "p{}".format(len(cls.prompts)), "lastEventId": 10})
-                self._json(404, {"error": {"message": "No session", "code": "session_not_found"}})
-
-            def do_GET(self):
-                if self.path != "/session/s1/events" or self.headers.get("Last-Event-ID") != "10":
-                    return self._json(404, {"error": {"message": "No session"}})
-                pid = "p{}".format(len(cls.prompts))
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.end_headers()
-                frames = [
-                    {"id": 11, "type": "session_update", "data": {"promptId": "other", "update": {
-                        "sessionUpdate": "agent_message_chunk", "content": {"text": "чужое"}}}},
-                    {"id": 12, "type": "session_update", "data": {"promptId": pid, "update": {
-                        "sessionUpdate": "agent_message_chunk", "content": {"text": "Помню: "}}}},
-                    {"id": 13, "type": "session_update", "data": {"promptId": pid, "update": {
-                        "sessionUpdate": "agent_message_chunk", "content": {"text": "синк с Петровой."}}}},
-                    {"id": 14, "type": "turn_complete", "data": {"promptId": pid, "stopReason": "end_turn"}},
-                ]
-                self.wfile.write(b": ping\n\n")
-                for f in frames:
-                    self.wfile.write("id: {}\nevent: {}\ndata: {}\n\n".format(
-                        f["id"], f["type"], json.dumps(f, ensure_ascii=False)).encode())
-                self.wfile.flush()
-
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
-        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
-        cls.client = LLMClient("serve", serve_url="http://127.0.0.1:{}".format(cls.httpd.server_port), timeout=5)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.httpd.shutdown()
-        cls.httpd.server_close()
-
-    def test_open_say_and_gone(self):
-        from meetbot.llm import SessionGone
-        sid = self.client.session_open("meetbot · тест")
-        self.assertEqual(sid, "s1")
-        self.assertEqual(self.client.session_say(sid, "что было утром?"), "Помню: синк с Петровой.")
-        self.assertEqual(self.prompts[-1], "что было утром?")
-        with self.assertRaises(SessionGone):
-            self.client.session_say("dead", "привет")
 
 
 class CategoryEditor(unittest.TestCase):

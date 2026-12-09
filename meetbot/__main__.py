@@ -27,6 +27,8 @@ def main():
         fake = FakeCalendar()
         factory = lambda: fake  # noqa: E731
     worker = Worker(db, factory)
+    if worker.import_gigacode_login():
+        print("meetbot: взят вход в GigaCode, уже выполненный на этой машине", flush=True)
     Handler.worker = worker
     Handler.quiet = not args.verbose
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
