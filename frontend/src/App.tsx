@@ -13,6 +13,7 @@ import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
 import { JoinLink } from './components/JoinLink'
 import { BellIco, Gear, SearchIco, Spark } from './components/icons'
+import logo from './assets/logo.png'
 import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, startOfDay, startOfWeek } from './time'
 
 type View = 'day' | 'workweek' | 'week' | 'month'
@@ -459,7 +460,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="global-bar">
-        <strong className="brand"><Spark size={21} />meetbot</strong>
+        <strong className="brand"><img src={logo} width={34} height={34} alt="" />meetbot</strong>
         <nav className="mode-switch" aria-label="Раздел приложения">
           <button aria-current={section === 'calendar' ? 'page' : undefined} onClick={() => navigate('calendar')}>Календарь</button>
           <button aria-current={assistant ? 'page' : undefined} onClick={() => navigate('assistant')}><Spark />Ассистент</button>

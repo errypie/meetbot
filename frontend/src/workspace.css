@@ -6,7 +6,7 @@
 .global-bar, .calendar-tools { flex:none; padding:0 16px; border-bottom:1px solid var(--line); background:white }
 .global-bar { height:52px; gap:22px }
 .brand { font-size:18px; letter-spacing:-.6px }
-.brand .spark { box-sizing:content-box; background:var(--primary-c); color:white; padding:4px; border-radius:8px }
+.brand img { display:block; flex:none }
 .mode-switch { background:var(--low); padding:3px; border-radius:10px; gap:2px }
 .mode-switch button { display:flex; align-items:center; gap:5px; padding:6px 13px; border-radius:7px; color:var(--on-var); font-weight:550 }
 .mode-switch button:hover { color:var(--primary) }
