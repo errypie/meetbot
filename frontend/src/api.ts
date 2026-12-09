@@ -295,15 +295,6 @@ export interface AssistantDraft {
   event_id?: string | null
   committed_slot?: Slot
 }
-export interface WeekStats {
-  meetings_count: number
-  total_hours: number
-  focus_hours: number
-  load_pct: number
-  /** записи, где я один (обед, напоминания): в нагрузку не входят */
-  solo_count?: number
-  by_day: { day: string; hours: number }[]
-}
 export interface StatsTotals {
   count: number
   minutes: number
@@ -394,7 +385,6 @@ export interface ReplyCard { answer: string; title: string; message: string; ite
 export type AssistantMessage = { id: number; role: 'user' | 'assistant'; text: string } & (
   { kind: 'text'; payload: object } |
   { kind: 'draft'; payload: AssistantDraft } |
-  { kind: 'audit'; payload: WeekStats } |
   { kind: 'invite'; payload: { invite_id: number } } |
   { kind: 'respond'; payload: ReplyCard }
 )
@@ -405,7 +395,6 @@ export interface AssistantFeed {
   open_count: number
   agenda: ((Slot & { kind: 'event'; event: CalEvent }) | (Slot & { kind: 'free' }))[]
   auto_actions: Invite[]
-  week_stats: WeekStats
 }
 
 export class ApiError extends Error {

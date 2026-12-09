@@ -12,7 +12,7 @@
 .assistant-thread { display: grid; gap: 18px; padding: 22px; overflow-wrap: anywhere; }
 .assistant-message { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: start; gap: 10px; }
 .assistant-avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--primary); background: var(--primary-fixed); }
-.assistant-brief, .assistant-card, .assistant-audit { padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+.assistant-brief, .assistant-card { padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
 .assistant-brief { background: var(--low); border-color: var(--primary-fixed); }
 .assistant-brief p, .assistant-card p, .assistant-text { margin: 5px 0 0; line-height: 1.55; }
 .assistant-text, .assistant-user { white-space: pre-wrap; }
@@ -27,10 +27,6 @@
 .assistant-chip { border: 1px solid var(--line); border-radius: 20px; background: var(--low); color: var(--on-var); padding: 3px 8px; font-size: 12px; }
 .assistant-chip.conflict { color: var(--on-err-c); background: var(--err-c); }
 button.assistant-chip:hover { background: var(--primary-fixed); }
-.assistant-audit { margin-top: 8px; background: var(--low); }
-.audit-foot { margin-top: 10px; font-size: 12px; color: var(--outline) }
-.audit-foot .link { padding: 2px 4px; font-size: 12px }
-.assistant-audit > div { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 10px; }
 .assistant-compose { padding: 12px 20px; border-top: 1px solid var(--line); }
 .assistant-compose form { display: flex; gap: 6px; margin-top: 9px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; }
 .assistant-compose form:focus-within { border-color: var(--primary); }
@@ -109,16 +105,6 @@ button.assistant-chip:hover { background: var(--primary-fixed); }
 .draft-done strong { color: var(--on-green) }
 
 /* аудит */
-.audit-head { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--on-var) }
-.audit-head b { font-size: 18px; color: var(--on); margin-right: 3px }
-.audit-head .hot b { color: var(--error) }
-.audit-bars { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); gap: 10px; margin-top: 14px; height: 130px; align-items: end }
-.audit-day { display: grid; grid-template-rows: auto 1fr auto; justify-items: center; gap: 4px; height: 100% }
-.audit-day > span { width: 26px; height: 100%; display: flex; align-items: flex-end; background: var(--lowest); border-radius: 6px }
-.audit-day i { display: block; width: 100%; border-radius: 6px; background: linear-gradient(180deg, var(--primary-c), #6aa8f5); animation: bar-up .6s cubic-bezier(.2, .8, .2, 1) both }
-.audit-day i.hot { background: linear-gradient(180deg, #e5484d, #f59e9e) }
-.audit-day b { font-size: 12px } .audit-day small { font-size: 11px }
-@keyframes bar-up { from { transform: scaleY(0); transform-origin: bottom } to { transform: scaleY(1); transform-origin: bottom } }
 
 /* поле ввода */
 .assistant-compose textarea { flex: 1; min-width: 0; border: 0; background: transparent; padding: 6px; outline: 0; resize: none; font: inherit; max-height: 140px; field-sizing: content }

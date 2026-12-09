@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, isBank, type Answer, type ReplyChoice, type AssistantFeed, type AssistantMessage, type CalEvent, type Health, type Invite, type Me, type Slot, type WeekStats } from '../api'
+import { api, isBank, type Answer, type ReplyChoice, type AssistantFeed, type AssistantMessage, type CalEvent, type Health, type Invite, type Me, type Slot } from '../api'
 import { hhmm, longDay, shortDay } from '../time'
 import { Composer, type Mention } from './Composer'
 import { InviteCard } from './Invites'
@@ -14,8 +14,6 @@ import './assistant-page.css'
 const prompts = [
   ['Найти время для встречи', 'Поставь завтра 30 минут с /'],
   ['Свободные окна', 'Свободные окна завтра'],
-  ['Фокус-время', 'Забронируй фокус-время завтра на 1 час'],
-  ['Аудит недели', 'Аудит нагрузки недели'],
   ['Разобрать приглашения', 'Ответь на приглашения по правилам категорий'],
 ]
 const ANSWER_TEXT = { accept: 'принято', tentative: 'под вопросом', decline: 'отклонено' }
@@ -46,30 +44,6 @@ interface Props {
   resizing: null | 'side' | 'insp'
   onResize: (which: 'side' | 'insp') => void
   onResetSize: (which: 'side' | 'insp') => void
-  /** Перейти на страницу «Статистика» */
-  onOpenStats?: () => void
-}
-
-/** Нагрузка недели: цифры и часы по дням столбиками. */
-function Audit({ stats, onOpenStats }: { stats: WeekStats; onOpenStats?: () => void }) {
-  const max = Math.max(1, ...stats.by_day.map(d => d.hours))
-  return <div className="assistant-audit">
-    <div className="audit-head">
-      <span><b>{stats.meetings_count}</b> встреч</span>
-      <span><b>{stats.total_hours}</b> ч на встречах</span>
-      <span><b>{stats.focus_hours}</b> ч окон для фокуса</span>
-      <span className={stats.load_pct > 70 ? 'hot' : ''}><b>{stats.load_pct}%</b> нагрузки</span>
-    </div>
-    <div className="audit-bars">
-      {stats.by_day.map(day => <div key={day.day} className="audit-day" title={`${day.day}: ${day.hours} ч`}>
-        <b>{day.hours}</b>
-        <span><i style={{ height: `${Math.max(4, day.hours / max * 100)}%` }} className={day.hours >= 6 ? 'hot' : ''} /></span>
-        <small>{day.day}</small>
-      </div>)}
-    </div>
-    <p className="audit-foot">Только встречи с другими людьми{stats.solo_count ? ` — ${stats.solo_count} ${stats.solo_count === 1 ? 'запись' : stats.solo_count < 5 ? 'записи' : 'записей'}, где вы один, не учтены` : ''}.
-      {onOpenStats && <> <button className="link" onClick={onOpenStats}>Подробная статистика →</button></>}</p>
-  </div>
 }
 
 function DraftCard({ message, busy, onCommit, onEdit, onOpen }: {
@@ -129,7 +103,7 @@ export function AssistantPage(p: Props) {
   const [mentions, setMentions] = useState<Mention[]>([])
   const [pending, setPending] = useState('')
   const [error, setError] = useState('')
-  const [section, setSection] = useState<'chat' | 'invites' | 'audit' | 'agenda'>('chat')
+  const [section, setSection] = useState<'chat' | 'invites' | 'agenda'>('chat')
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const request = useRef(false)
@@ -312,10 +286,8 @@ export function AssistantPage(p: Props) {
           <button className={section === 'invites' ? 'active' : ''} onClick={() => setSection('invites')}>
             <span title="Приглашения"><i>✉️</i><em>Приглашения</em></span>{openInvites.length > 0 && <b className="count muted">{openInvites.length}</b>}
           </button>
-          <button className={section === 'audit' ? 'active' : ''} onClick={() => setSection('audit')}><span title="Аудит нагрузки недели"><i>📊</i><em>Аудит нагрузки недели</em></span></button>
           <button className={`narrow-only${section === 'agenda' ? ' active' : ''}`} onClick={() => setSection('agenda')}>
             <span title="Повестка сегодня"><i>📅</i><em>Повестка</em></span></button>
-          <button onClick={() => prompt(prompts[2][1])}><span title="Защита фокус-времени"><i>🛡️</i><em>Защита фокус-времени</em></span></button>
         </div>
         <div className="assistant-utilities">
           <button className="link" onClick={refresh} disabled={!!pending}>Обновить ленту</button>
@@ -343,8 +315,6 @@ export function AssistantPage(p: Props) {
                   {feed.briefing.free_window && <div className="assistant-actions">
                     <button className="assistant-chip" onClick={() => freeSlot(feed.briefing.free_window!)}>
                       Запланировать в окно {feed.briefing.free_window.label}</button>
-                    <button className="assistant-chip" onClick={() => prompt('Забронируй фокус-время сегодня в ' + hhmm(new Date(feed.briefing.free_window!.start)))}>
-                      Забронировать фокус-время</button>
                   </div>}
                 </div>
               </div>
@@ -365,7 +335,6 @@ export function AssistantPage(p: Props) {
                       <p className="assistant-text">{message.text}</p>
                       {message.kind === 'draft' && <DraftCard message={message} busy={pending === 'commit'} onCommit={commit}
                         onEdit={slot => editDraft(message, slot)} onOpen={id => p.onOpenEvent(id)} />}
-                      {message.kind === 'audit' && <Audit stats={message.payload} onOpenStats={p.onOpenStats} />}
                       {message.kind === 'respond' && <ReplyCard message={message} answered={answeredIds} busy={pending === 'reply'} onCommit={reply}
                         onOpen={id => p.onOpenEvent(id)} />}
                     </>}
@@ -382,7 +351,6 @@ export function AssistantPage(p: Props) {
               {openInvites.length ? openInvites.map(inv => inviteCard(inv.id))
                 : <div className="empty">Нет приглашений, ожидающих ответа.<br />Ассистент проверяет почту в фоне.</div>}
             </>}
-            {feed && section === 'audit' && <><h2>Аудит нагрузки недели</h2><Audit stats={feed.week_stats} onOpenStats={p.onOpenStats} /></>}
             {section === 'agenda' && <div className="assistant-context inline">{context}</div>}
             {pending === 'refresh' && feed && <Loading kind="calendar" inline className="assistant-status" />}
             {error && <p className="assistant-error" role="alert">{error}</p>}

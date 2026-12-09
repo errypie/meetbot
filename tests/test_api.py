@@ -224,7 +224,6 @@ class Api(unittest.TestCase):
         st, feed, _ = self.call("GET", "/api/assistant/feed")
         self.assertEqual(st, 200, feed)
         self.assertIn("briefing", feed)
-        self.assertIn("week_stats", feed)
         # создание черновика встречи через чат
         st_c, chat, _ = self.call("POST", "/api/assistant/chat", {
             "text": "Поставь 30 минут с Петровой на следующей неделе после обеда обсудить архитектуру интеграции"
@@ -248,13 +247,15 @@ class Api(unittest.TestCase):
         self.assertEqual(repeated, 200, same)
         self.assertNotIn("event", same)
         self.call("DELETE", "/api/event?id=" + urllib.request.quote(committed["event"]["id"]))
-        # вопрос по свободным окнам и аудит
+        # вопрос по свободным окнам; аудита в чате больше нет — нагрузка на странице «Статистика»
         st_q, q_res, _ = self.call("POST", "/api/assistant/chat", {"text": "Свободные окна завтра"})
         self.assertEqual(st_q, 200, q_res)
         self.assertEqual(q_res["reply"]["kind"], "text")
+        self.assertNotIn("фокус", q_res["reply"]["text"].lower())
         st_a, a_res, _ = self.call("POST", "/api/assistant/chat", {"text": "Аудит нагрузки недели"})
         self.assertEqual(st_a, 200, a_res)
-        self.assertEqual(a_res["reply"]["kind"], "audit")
+        self.assertNotEqual(a_res["reply"]["kind"], "audit")
+        self.assertNotIn("week_stats", self.call("GET", "/api/assistant/feed")[1])
 
     def test_working_hours_from_outlook(self):
         me = self.call("GET", "/api/me")[1]["working_hours"]
@@ -1103,8 +1104,6 @@ class StatsApi(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/stats?period=month&date=2026-02-10")[1]["end"], "2026-02-28")
         self.assertEqual(self.call("GET", "/api/stats?period=year")[0], 400)
         self.assertEqual(self.call("GET", "/api/stats?date=10.02.2026")[0], 400)
-        feed = self.call("GET", "/api/assistant/feed")[1]
-        self.assertGreaterEqual(feed["week_stats"].get("solo_count", 0), 0)
 
 
 class DraftTime(unittest.TestCase):

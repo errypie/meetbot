@@ -5,19 +5,17 @@ import re
 from datetime import datetime, time as dtime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-from . import replies, stats as stats_mod, workhours
+from . import replies
 from .llm import transcript
 from .slots import FREE_TYPES, is_busy, local_tz, parse_iso
 
 WD_NAMES = ("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")
-WD_NOM = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
 WD_SHORT = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
 SCHEDULE_RE = re.compile(
-    r"(постав\w*|назнач\w*|запланир\w*|созда\w*|созвон\w*|организу\w*|забронир\w*|фокус[-\s]*врем\w*|найди\s+\d+|найти\s+\d+|найди\s+час|найди\s+окно\s+с)",
+    r"(постав\w*|назнач\w*|запланир\w*|созда\w*|созвон\w*|организу\w*|забронир\w*|найди\s+\d+|найти\s+\d+|найди\s+час|найди\s+окно\s+с)",
     re.I,
 )
-AUDIT_RE = re.compile(r"(аудит|нагрузк\w*|сколько\s+час\w*|статистик\w*\s+недел\w*|аналитик\w*)", re.I)
 FREE_RE = re.compile(r"(свободн\w*\s+окн\w*|когда\s+я?\s*свобод\w*|окна\s+на|свободн\w*\s+слот\w*|свободно\s+завтра|свободно\s+сегодня)", re.I)
 HELP_RE = re.compile(r"(помощь|что\s+ты\s+умеешь|как\s+пользоваться|команд\w*|подскаж\w*\s+как)", re.I)
 URL_RE = re.compile(r"https?://\S+")
@@ -194,42 +192,6 @@ def _free_windows(events: List[dict], day_start: datetime, ws_hm: str, we_hm: st
     return windows
 
 
-def week_audit(worker, now: datetime) -> dict:
-    """Нагрузка рабочей недели для чата — тем же расчётом, что страница «Статистика»: только встречи
-    с другими людьми, фокус — окна от часа в рабочее время."""
-    tz = local_tz()
-    loc = now.astimezone(tz)
-    monday = datetime.combine(loc.date() - timedelta(days=loc.weekday()), dtime(0, 0), tz)
-    friday_end = monday + timedelta(days=5)
-    try:
-        evs = worker.events(monday, friday_end)
-    except Exception:  # noqa: BLE001
-        evs = []
-    try:
-        wh = worker.my_work_schedule()
-    except Exception:  # noqa: BLE001
-        wh = workhours.from_settings(worker.db.settings(), int(loc.utcoffset().total_seconds() // 60))
-    res = stats_mod.summarize(evs, monday, friday_end, wh, now)
-    t = res["totals"]
-    by_day = [0] * 5
-    for d in res["days"]:
-        if d["weekday"] < 5:
-            by_day[d["weekday"]] = d["minutes"]
-    busiest_idx = max(range(5), key=lambda i: by_day[i]) if any(by_day) else 0
-    solo = next((x["count"] for x in res["excluded"] if x["reason"] == "solo"), 0)
-    return {
-        "meetings_count": t["count"],
-        "total_hours": round(t["minutes"] / 60.0, 1),
-        "focus_hours": round(t["focus_minutes"] / 60.0, 1),
-        "load_pct": min(100, t["load_pct"] or 0),
-        "recurring_count": sum(1 for m in res["meetings"] if m["recurring"]),
-        "solo_count": solo,
-        "busiest_day": WD_NOM[busiest_idx],
-        "busiest_hours": round(by_day[busiest_idx] / 60.0, 1),
-        "by_day": [{"day": WD_SHORT[i], "hours": round(by_day[i] / 60.0, 1)} for i in range(5)],
-    }
-
-
 def build_feed(worker) -> dict:
     """Собирает полное состояние страницы «Ассистент» из SQLite-кэша без лишних запросов к Exchange."""
     tz = local_tz()
@@ -326,7 +288,6 @@ def build_feed(worker) -> dict:
         "open_count": len(open_invites),
         "agenda": agenda,
         "auto_actions": auto_done,
-        "week_stats": week_audit(worker, now),
     }
 
 
@@ -508,15 +469,12 @@ def _schedule_query(text: str, now: datetime) -> dict:
     # Каждая часть — до следующей части запроса («описание», «и добавь …», «с /…»).
     stop = r"(?=\s*(?:[,;.]\s*)?(?:и\s+)?(?:с\s+)?(?:описани|повестк|текст|добав|пригласи|позов|назван|тем[аойу](?![а-я])|участ|/)|$)"
     topic = ""
-    if "фокус" in t:
-        topic = "Фокус-время"
-    else:
-        m_top = (re.search(r"(?:назван\w*|тем[аойу])\s*[:\-—]?\s+(.+?)" + stop, text.strip(), re.I)
-                 or re.search(r"(?:обсудить|по теме|на тему|(?<![а-яё])про|по поводу)\s+(.+?)" + stop, text.strip(), re.I))
-        if m_top:
-            raw_t = m_top.group(1).strip(" .,!?«»\"")
-            if raw_t:
-                topic = raw_t[0].upper() + raw_t[1:]
+    m_top = (re.search(r"(?:назван\w*|тем[аойу])\s*[:\-—]?\s+(.+?)" + stop, text.strip(), re.I)
+             or re.search(r"(?:обсудить|по теме|на тему|(?<![а-яё])про|по поводу)\s+(.+?)" + stop, text.strip(), re.I))
+    if m_top:
+        raw_t = m_top.group(1).strip(" .,!?«»\"")
+        if raw_t:
+            topic = raw_t[0].upper() + raw_t[1:]
     body = ""
     m_body = re.search(r"(?:с\s+)?(?:описани\w*|повестк\w*|текст\w*)\s*[:\-—]?\s+(.+?)" + stop, text.strip(), re.I)
     if m_body:
@@ -652,14 +610,11 @@ def _build_draft_reply(worker, text: str, now: datetime, mentions: List[dict] = 
                 if q["requested"] is not None:
                     q["requested"] = from_dt
 
-    is_focus = "фокус" in _norm(text) and not people
-    if not people and not is_focus and re.search(r"\bс\s+[А-ЯЁ][а-яё]{2,}", text):
+    if not people and re.search(r"\bс\s+[А-ЯЁ][а-яё]{2,}", text):
         return worker.db.add_chat_message(
             "assistant", "text", "Не удалось найти участника. Укажите его почтовый адрес.")
     if not topic:
-        if is_focus:
-            topic = "Фокус-время (без отвлечений)"
-        elif people:
+        if people:
             topic = "Встреча: " + ", ".join(p["name"].split()[0] for p in people[:3])
         else:
             topic = "Рабочий блок"
@@ -716,7 +671,7 @@ def _build_draft_reply(worker, text: str, now: datetime, mentions: List[dict] = 
     else:
         reply_text = (
             "Подобрал свободное время в вашем календаре:"
-            if is_focus or not people
+            if not people
             else "Нашёл ближайшее общее окно{}{} — проверьте черновик перед отправкой:".format(tz_note, room_note)
         )
     payload = {
@@ -757,35 +712,13 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
         bot_msg = worker.db.add_chat_message("assistant", "respond" if card else "text", head, card)
         return {"user": user_msg, "reply": bot_msg}
 
-    # 1. Создание встречи / фокус-блока -> карточка черновика (Preview-Before-Commit)
+    # 1. Создание встречи или личного блока -> карточка черновика (Preview-Before-Commit)
     if SCHEDULE_RE.search(clean) or (mentions and re.search(r"встреч|созвон|окн|время", _norm(clean))):
         context = transcript(day_history(worker, now, user_msg["id"])[-6:])
         bot_msg = _build_draft_reply(worker, clean, now, mentions, context)
         return {"user": user_msg, "reply": bot_msg}
 
-    # 2. Аудит нагрузки недели
-    if AUDIT_RE.search(clean):
-        stats = week_audit(worker, now)
-        advice = (
-            "Нагрузка высокая ({}% рабочего времени), окон от часа — {} ч. Рекомендую забронировать 1–2 защитных "
-            "блока фокус-времени." if stats["load_pct"] >= 50
-            else "Баланс встреч комфортный ({}% рабочего времени) — окон от часа на спокойную работу {} ч."
-        ).format(stats["load_pct"], stats["focus_hours"])
-        solo = (" Записи, где вы один (обед, напоминания), не считались: {}.".format(stats["solo_count"])
-                if stats.get("solo_count") else "")
-        reply_text = (
-            "Аудит текущей рабочей недели: всего {} {} с другими людьми ({} ч), из них {} регулярных. "
-            "Самый плотный день — {} ({} ч). {}{} Подробнее — на странице «Статистика»."
-        ).format(
-            stats["meetings_count"],
-            _plural(stats["meetings_count"], "встреча", "встречи", "встреч"),
-            stats["total_hours"], stats["recurring_count"],
-            stats["busiest_day"].lower(), stats["busiest_hours"], advice, solo,
-        )
-        bot_msg = worker.db.add_chat_message("assistant", "audit", reply_text, stats)
-        return {"user": user_msg, "reply": bot_msg}
-
-    # 3. Свободные окна сегодня / завтра
+    # 2. Свободные окна сегодня / завтра
     if FREE_RE.search(clean):
         is_tmr = "завтра" in _norm(clean)
         target = now + timedelta(days=1 if is_tmr else 0)
@@ -800,25 +733,25 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
             txt = "Свободных окон от 30 минут {} в рабочие часы не осталось.".format(day_word)
         else:
             win_str = ", ".join("{}–{} ({} мин)".format(_hhmm(a), _hhmm(b), int((b - a).total_seconds() // 60)) for a, b in wins[:5])
-            txt = "Свободные окна {}: {}. Напишите «Забронируй фокус-время» или с кем поставить встречу.".format(day_word, win_str)
+            txt = "Свободные окна {}: {}. Напишите, с кем поставить встречу, или «Забронируй время» для себя.".format(day_word, win_str)
         bot_msg = worker.db.add_chat_message("assistant", "text", txt)
         return {"user": user_msg, "reply": bot_msg}
 
-    # 4. Справка по возможностям
+    # 3. Справка по возможностям
     if HELP_RE.search(clean):
         txt = (
             "Я умею:\n"
             "• Назначать встречи и подбирать общие окна + переговорную: «Поставь завтра 45 минут с Петровой после обеда обсудить релиз»\n"
-            "• Бронировать личное время: «Забронируй фокус-время завтра на 1.5 часа»\n"
+            "• Бронировать личное время: «Забронируй время завтра на 1.5 часа»\n"
             "• Делать саммари входящих приглашений и разбирать конфликты прямо в ленте\n"
             "• Отвечать на встречи — с подтверждением: «Отклони завтрашний синк с /Петровой», «Отклони всё необязательное», "
             "«Отклони, что пересекается, и предложи другое время», «Ответь на приглашения по правилам категорий»\n"
-            "• Отвечать на вопросы по расписанию: «Свободные окна завтра», «С кем встречи на этой неделе?», «Аудит нагрузки недели»."
+            "• Отвечать на вопросы по расписанию: «Свободные окна завтра», «С кем встречи на этой неделе?». Нагрузка по неделям — на странице «Статистика»."
         )
         bot_msg = worker.db.add_chat_message("assistant", "text", txt)
         return {"user": user_msg, "reply": bot_msg}
 
-    # 5. Вопросы по расписанию (используем кэш БД + GigaCode если доступен, иначе точный поиск по кэшу)
+    # 4. Вопросы по расписанию (используем кэш БД + GigaCode если доступен, иначе точный поиск по кэшу)
     week_s = datetime.combine(now.date() - timedelta(days=now.weekday()), dtime(0, 0), tz)
     try:
         week_evs = [e for e in worker.events(week_s, week_s + timedelta(days=10)) if not e.get("cancelled")]

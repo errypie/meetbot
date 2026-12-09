@@ -487,8 +487,7 @@ export default function App() {
           <AssistantPage active={assistant} me={me} health={health} invites={invites} events={events} onError={onError} onReport={report}
             onRespond={respond} onPropose={propose} onPlan={openPlan} onHide={hide} onRemoveCancelled={removeCancelled}
             onOpenEvent={openEvent} selected={opened?.id ?? null} onChanged={changed}
-            resizing={resizing} onResize={setResizing} onResetSize={w => w === 'side' ? setSideW(236) : setInspW(348)}
-            onOpenStats={() => navigate('stats')} />
+            resizing={resizing} onResize={setResizing} onResetSize={w => w === 'side' ? setSideW(236) : setInspW(348)} />
           {assistant && panels}
         </div>
       </div>}
