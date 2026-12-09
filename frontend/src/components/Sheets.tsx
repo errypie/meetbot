@@ -1,9 +1,18 @@
 import { useEffect, useState } from 'react'
 import { api, type Health, type LLMCheck, type Settings } from '../api'
 import { WD_SHORT } from '../time'
-import { Panel } from './Panel'
+import { Modal } from './Modal'
 import { Loading, Skeleton } from './Loader'
 
+type Tab = 'general' | 'hours' | 'exchange' | 'gigacode'
+const TABS: { id: Tab; label: string; hint: string }[] = [
+  { id: 'general', label: 'Общие', hint: 'Вид, ответы, видеосвязь' },
+  { id: 'hours', label: 'Рабочее время', hint: 'Часы и рабочие дни' },
+  { id: 'exchange', label: 'Exchange', hint: 'Календарь и почта' },
+  { id: 'gigacode', label: 'GigaCode', hint: 'Модель ассистента' },
+]
+
+/** Все настройки в одном окне поверх страницы: разделы слева, поля справа, «Сохранить» внизу. */
 export function SettingsSheet({ health, density, onDensity, onClose, onSaved, onError, onCategories }: {
   health: Health | null
   density: 'normal' | 'compact'
@@ -12,18 +21,25 @@ export function SettingsSheet({ health, density, onDensity, onClose, onSaved, on
   onCategories: () => void
 }) {
   const [s, setS] = useState<Settings>()
+  const [saved, setSaved] = useState<Settings>()
+  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem('meetbot.setTab') as Tab) || 'general')
   const [result, setResult] = useState('')
   const [busy, setBusy] = useState(false)
   // значения по умолчанию — если сервер meetbot старее страницы и каких-то полей ещё не знает
-  useEffect(() => { api.settings().then(r => setS({ llm_base: '', llm_login: '', llm_model: '', ...r })).catch(onError) }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  if (!s) return <Panel title="Настройки" onClose={onClose}><Loading /><Skeleton lines={6} /></Panel>
+  useEffect(() => {
+    api.settings().then(r => { const v = { llm_base: '', llm_login: '', llm_model: '', ...r }; setS(v); setSaved(v) }).catch(onError)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (t: Tab) => { setTab(t); setResult(''); localStorage.setItem('meetbot.setTab', t) }
+  const dirty = !!s && !!saved && JSON.stringify(s) !== JSON.stringify(saved)
+  const close = () => { if (!dirty || window.confirm('Закрыть настройки без сохранения изменений?')) onClose() }
+  if (!s) return <Modal title="Настройки" className="settings-modal" onClose={onClose}><div className="set-loading"><Loading /><Skeleton lines={6} /></div></Modal>
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => { setResult(''); setS({ ...s, [k]: v }) }
   const save = async () => {
     setResult('')
     setBusy(true)
     try {
-      const saved = await api.saveSettings(s)
-      setS(saved); onSaved(saved); setResult('✓ Настройки сохранены')
+      const r = await api.saveSettings(s)
+      setS(r); setSaved(r); onSaved(r); setResult('✓ Сохранено')
     } catch (e) { onError(e) } finally { setBusy(false) }
   }
   const test = async (what: 'exchange' | 'llm') => {
@@ -37,76 +53,92 @@ export function SettingsSheet({ health, density, onDensity, onClose, onSaved, on
       }
     } catch (e) { onError(e) } finally { setBusy(false) }
   }
-  const field = (label: string, k: keyof Settings, help?: string, type = 'text') => (
+  const field = (label: string, k: keyof Settings, help?: string, type = 'text', placeholder?: string) => (
     <div className="field">
       <label>{label}</label>
-      <input type={type} value={String(s[k] ?? '')} onChange={e => set(k, (type === 'number' ? +e.target.value : e.target.value) as never)} />
+      <input type={type} value={String(s[k] ?? '')} placeholder={placeholder}
+        onChange={e => set(k, (type === 'number' ? +e.target.value : e.target.value) as never)} />
       {help && <div className="help">{help}</div>}
     </div>
   )
-  const foot = (
-    <div className="row">
-      <button className="btn ghost" disabled={busy} onClick={() => test('exchange')}>Проверить Exchange</button>
-      <button className="btn ghost" disabled={busy} onClick={() => test('llm')}>Проверить модель</button>
-      <span className="note" role="status">{result}</span>
-      <button className="btn primary" disabled={busy} onClick={save}>Сохранить</button>
-    </div>
-  )
+  const ex = health?.exchange, llm = health?.llm
+  const dot = (t: Tab) => t === 'exchange' ? (ex?.fake || ex?.state === 'ok' ? 'ok' : ex?.state === 'connecting' || !ex ? 'warn' : 'err')
+    : t === 'gigacode' ? (!llm ? '' : llm.ready ? 'ok' : llm.reachable ? 'warn' : 'err') : ''
+  const foot = <>
+    <span className="note" role="status">{result || (dirty ? 'Есть несохранённые изменения' : '')}</span>
+    {tab === 'exchange' && <button className="btn ghost" disabled={busy} onClick={() => test('exchange')}>Проверить подключение</button>}
+    {tab === 'gigacode' && <button className="btn ghost" disabled={busy} onClick={() => test('llm')}>Проверить модель</button>}
+    <button className="btn" onClick={close}>{dirty ? 'Отмена' : 'Закрыть'}</button>
+    <button className="btn primary" disabled={busy || !dirty} onClick={save}>Сохранить</button>
+  </>
   return (
-    <Panel title="Настройки" onClose={onClose} foot={foot} storeKey="meetbot.setMax">
-      <section>
-        <h4>Внешний вид</h4>
-        <div className="field"><label>Плотность интерфейса</label>
-          <div className="seg wide">
-            <button className={density === 'normal' ? 'on' : ''} onClick={() => onDensity('normal')}>Стандартная</button>
-            <button className={density === 'compact' ? 'on' : ''} onClick={() => onDensity('compact')}>Компактная</button>
+    <Modal title="Настройки" className="settings-modal" onClose={close} foot={foot}>
+      <nav className="set-nav" aria-label="Разделы настроек">
+        {TABS.map(t => (
+          <button key={t.id} className={tab === t.id ? 'on' : ''} aria-current={tab === t.id ? 'page' : undefined} onClick={() => pick(t.id)}>
+            <span><b>{t.label}</b><small>{t.hint}</small></span>
+            {dot(t.id) && <i className={'sdot ' + dot(t.id)} />}
+          </button>
+        ))}
+      </nav>
+      <div className="set-pane">
+        {tab === 'general' && <>
+          <section>
+            <h4>Внешний вид</h4>
+            <div className="field"><label>Плотность интерфейса</label>
+              <div className="seg wide">
+                <button className={density === 'normal' ? 'on' : ''} onClick={() => onDensity('normal')}>Стандартная</button>
+                <button className={density === 'compact' ? 'on' : ''} onClick={() => onDensity('compact')}>Компактная</button>
+              </div>
+            </div>
+          </section>
+          <section>
+            <h4>Ответы на приглашения</h4>
+            <button className="toggle" onClick={() => set('auto_reply', !s.auto_reply)}>
+              Авто-ответы по категориям <span className={`sw${s.auto_reply ? ' on' : ''}`}><i /></span>
+            </button>
+            <div className="help">{s.auto_reply ? 'Категории в авто-режиме отвечают сами' : 'Выключено: ассистент только предлагает ответ'} ·{' '}
+              <button className="link" style={{ padding: 0 }} onClick={() => { if (!dirty || window.confirm('Перейти к категориям без сохранения изменений?')) onCategories() }}>Настроить категории</button></div>
+          </section>
+          <section>
+            <h4>Видеосвязь</h4>
+            {field('Моя ссылка Jazz', 'jazz_link', 'Постоянная конференция SberJazz. Подставляется в новые встречи с видеосвязью', 'text', 'https://jazz.sberbank.ru/…')}
+          </section>
+        </>}
+        {tab === 'hours' && <section>
+          <h4>Рабочее время</h4>
+          <div className="settings-grid">
+            <div className="field full"><label>Откуда брать</label>
+              <select value={s.work_hours_source} onChange={e => set('work_hours_source', e.target.value as Settings['work_hours_source'])}>
+                <option value="outlook">Из Outlook — моё и каждого участника</option>
+                <option value="settings">Только эти часы</option>
+              </select>
+              <div className="help">{s.work_hours_source === 'outlook'
+                ? 'Часы ниже — запасные: для меня, если в Outlook рабочее время не задано'
+                : 'Окна ищутся в этих часах для всех участников'}</div>
+            </div>
+            {field('Начало дня', 'work_start', undefined, 'time')}
+            {field('Конец дня', 'work_end', undefined, 'time')}
+            <div className="field full"><label>Рабочие дни</label>
+              <div className="days-pick">{WD_SHORT.map((d, i) => (
+                <button key={d} className={s.work_days.includes(i) ? 'on' : ''}
+                  onClick={() => set('work_days', s.work_days.includes(i) ? s.work_days.filter(x => x !== i) : [...s.work_days, i].sort())}>{d}</button>
+              ))}</div>
+            </div>
           </div>
-        </div>
-      </section>
-      <section>
-        <h4>Ответы на приглашения</h4>
-        <button className="toggle" onClick={() => set('auto_reply', !s.auto_reply)}>
-          Авто-ответы по категориям <span className={`sw${s.auto_reply ? ' on' : ''}`}><i /></span>
-        </button>
-        <div className="help">{s.auto_reply ? 'Категории в авто-режиме отвечают сами' : 'Выключено: ассистент только предлагает ответ'} ·{' '}
-          <button className="link" style={{ padding: 0 }} onClick={onCategories}>Настроить категории</button></div>
-      </section>
-      <section>
-        <h4>Видеосвязь</h4>
-        {field('Моя ссылка Jazz', 'jazz_link', 'Постоянная конференция SberJazz. Подставляется в новые встречи с видеосвязью')}
-      </section>
-      <section>
-        <h4>Рабочее время</h4>
-        <div className="settings-grid">
-          <div className="field full"><label>Откуда брать</label>
-            <select value={s.work_hours_source} onChange={e => set('work_hours_source', e.target.value as Settings['work_hours_source'])}>
-              <option value="outlook">Из Outlook — моё и каждого участника</option>
-              <option value="settings">Только эти часы</option>
-            </select>
-            <div className="help">{s.work_hours_source === 'outlook'
-              ? 'Часы ниже — запасные: для меня, если в Outlook рабочее время не задано'
-              : 'Окна ищутся в этих часах для всех участников'}</div>
+        </section>}
+        {tab === 'exchange' && <section>
+          <h4>Exchange {ex?.fake && <span className="pill warn">тестовый календарь</span>}</h4>
+          <div className="settings-grid">
+            {field('Сервер', 'ews_server', 'Только имя, без https://', 'text', 'mail.example.ru')}
+            {field('Почта', 'ews_email', undefined, 'text', 'user@sberbank.ru')}
+            <div className="full">{field('Корневой сертификат', 'ca_bundle', 'Путь к файлу; пусто — системные. Он же используется для GigaCode')}</div>
           </div>
-          {field('Начало дня', 'work_start', undefined, 'time')}
-          {field('Конец дня', 'work_end', undefined, 'time')}
-          <div className="field full"><label>Рабочие дни</label>
-            <div className="days-pick">{WD_SHORT.map((d, i) => (
-              <button key={d} className={s.work_days.includes(i) ? 'on' : ''}
-                onClick={() => set('work_days', s.work_days.includes(i) ? s.work_days.filter(x => x !== i) : [...s.work_days, i].sort())}>{d}</button>
-            ))}</div>
-          </div>
-        </div>
-      </section>
-      <section>
-        <h4>Exchange {health?.exchange.fake && <span className="pill warn">тестовый календарь</span>}</h4>
-        <div className="settings-grid">
-          {field('Сервер', 'ews_server', 'Только имя, без https://')}
-          {field('Почта', 'ews_email')}
-          <div className="full">{field('Корневой сертификат', 'ca_bundle', 'Путь к файлу; пусто — системные')}</div>
-        </div>
-      </section>
-      <GigaCodeSection s={s} set={set} onError={onError} />
-    </Panel>
+          {ex?.error && !ex.fake && <p className="set-error">{ex.error}</p>}
+        </section>}
+        {tab === 'gigacode' && <GigaCodeSection s={s} set={set} onError={onError} />}
+      </div>
+    </Modal>
   )
 }
 
