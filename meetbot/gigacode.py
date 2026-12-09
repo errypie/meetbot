@@ -438,9 +438,7 @@ class GigaCode:
         return self._profile.base + "/api/v2/chat/completions"
 
     def models(self) -> List[str]:
-        chat = self.config().get("chat") or {}
-        rows = chat.get("models") if isinstance(chat, dict) else None
-        return [r["model"] for r in rows or [] if isinstance(r, dict) and isinstance(r.get("model"), str)]
+        return [m["id"] for m in _catalog(self.config())]
 
     # --- модель -----------------------------------------------------------------------
     def chat(self, body: dict, *, timeout: Optional[float] = None) -> dict:
@@ -498,10 +496,8 @@ class GigaCode:
                 state = "needs_login"
             else:
                 state = "error" if self._last_error else "idle"
-            models = None
-            if self._config is not None:
-                chat = self._config.get("chat") or {}
-                models = [r.get("model") for r in chat.get("models") or [] if isinstance(r, dict)]
+            catalog = _catalog(self._config) if self._config is not None else None
+            models = [m["id"] for m in catalog] if catalog is not None else None
             return {
                 "state": state,
                 "base": p.base or None,
@@ -510,6 +506,7 @@ class GigaCode:
                 "seconds_left": int(self._expires_at - now) if self._token else None,
                 "refreshed_at": int(self._refreshed_at) if self._refreshed_at else None,
                 "models": models,
+                "model_list": catalog,
                 "login_url": self.login_url() if state == "needs_login" else None,
                 "last_error": self._last_error,
             }
@@ -598,6 +595,21 @@ class GigaCode:
         if not isinstance(parsed, dict):
             raise ValueError("ответ не JSON-объект")
         return parsed
+
+
+def _catalog(config: dict) -> List[dict]:
+    """Каталог моделей из ``/api/v2/config``: [{id, label}]. label — понятное имя, если контур его прислал."""
+    chat = config.get("chat") if isinstance(config, dict) else None
+    rows = chat.get("models") if isinstance(chat, dict) else None
+    out, seen = [], set()
+    for r in rows or []:
+        if not isinstance(r, dict) or not isinstance(r.get("model"), str) or not r["model"].strip() or r["model"] in seen:
+            continue
+        seen.add(r["model"])
+        label = next((r[k] for k in ("name", "title", "displayName", "display_name", "label")
+                      if isinstance(r.get(k), str) and r[k].strip() and r[k].strip() != r["model"]), "")
+        out.append({"id": r["model"], "label": label.strip()})
+    return out
 
 
 def _unwrap_config(data: dict) -> Optional[dict]:

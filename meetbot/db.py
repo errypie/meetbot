@@ -30,6 +30,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "llm_ca_file": "",  # корневой сертификат компании для GigaCode; пусто — тот же, что для Exchange
     "llm_model": "",
     "llm_timeout": 120,
+    "debug_log": True,  # журнал отладки: запросы к модели, её ответы и выбор категорий (страница «Отладка»)
 }
 SECRET_SETTINGS: tuple = ()
 
@@ -80,6 +81,18 @@ CREATE TABLE IF NOT EXISTS contacts (
     last_used REAL NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    ms INTEGER,
+    model TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    data TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS ai_log_at ON ai_log(at);
 CREATE TABLE IF NOT EXISTS chat_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     role TEXT NOT NULL,
@@ -294,6 +307,62 @@ class Database:
         rows = self._q("SELECT id FROM chat_messages WHERE created_at >= ? AND id > ? ORDER BY id LIMIT 500",
                        (iso, after_id))
         return [m for m in (self.chat_message(r["id"]) for r in rows) if m]
+
+    # --- журнал отладки: запросы к модели и выбор категорий -----------------------
+    AI_LOG_KEEP = 1000
+
+    def add_ai_log(self, kind: str, purpose: str, status: str, title: str, data: dict,
+                   ms: Optional[int] = None, model: str = "") -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO ai_log(at, kind, purpose, status, ms, model, title, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (now_iso(), kind, purpose[:120], status, ms, (model or "")[:120], (title or "")[:300],
+                 json.dumps(data, ensure_ascii=False, default=str)))
+            lid = cur.lastrowid
+            if lid % 50 == 0:  # не больше AI_LOG_KEEP записей: старые уходят
+                self._conn.execute("DELETE FROM ai_log WHERE id <= ?", (lid - self.AI_LOG_KEEP,))
+            self._conn.commit()
+        return lid
+
+    def ai_logs(self, kind: str = "", status: str = "", q: str = "", before: Optional[int] = None,
+                limit: int = 100) -> List[dict]:
+        sql, args = "SELECT id, at, kind, purpose, status, ms, model, title FROM ai_log WHERE 1=1", []
+        if kind:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if status:
+            sql += " AND status = ?"
+            args.append(status)
+        if q:
+            sql += " AND (title LIKE ? OR purpose LIKE ? OR data LIKE ?)"
+            args += ["%{}%".format(q)] * 3
+        if before:
+            sql += " AND id < ?"
+            args.append(before)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(limit)
+        return [dict(r) for r in self._q(sql, args)]
+
+    def ai_log(self, lid: int) -> Optional[dict]:
+        rows = self._q("SELECT * FROM ai_log WHERE id = ?", (lid,))
+        if not rows:
+            return None
+        out = dict(rows[0])
+        out["data"] = json.loads(out["data"] or "{}")
+        return out
+
+    def ai_log_counts(self) -> Dict[str, int]:
+        rows = self._q("SELECT kind, status, COUNT(*) AS n FROM ai_log GROUP BY kind, status")
+        out = {"all": 0, "llm": 0, "category": 0, "error": 0}
+        for r in rows:
+            out["all"] += r["n"]
+            out[r["kind"]] = out.get(r["kind"], 0) + r["n"]
+            if r["status"] == "error":
+                out["error"] += r["n"]
+        return out
+
+    def clear_ai_log(self) -> None:
+        self._q("DELETE FROM ai_log")
 
     def clear_chat(self) -> None:
         self._q("DELETE FROM chat_messages")

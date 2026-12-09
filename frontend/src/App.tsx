@@ -9,6 +9,7 @@ import { SettingsSheet } from './components/Sheets'
 import { EventPanel } from './components/EventPanel'
 import { CategoriesPage } from './components/CategoriesPage'
 import { StatsPage } from './components/StatsPage'
+import { DebugPage } from './components/DebugPage'
 import { Sidebar, type Colleague } from './components/Sidebar'
 import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
@@ -19,12 +20,12 @@ import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, sta
 
 type View = 'day' | 'workweek' | 'week' | 'month'
 const views: [View, string][] = [['day', 'День'], ['workweek', '5 дней'], ['week', '7 дней'], ['month', 'Месяц']]
-type Section = 'calendar' | 'assistant' | 'categories' | 'stats'
+type Section = 'calendar' | 'assistant' | 'categories' | 'stats' | 'debug'
 const sectionOf = (): Section => {
   const q = new URLSearchParams(location.search)
-  return q.has('assistant') ? 'assistant' : q.has('categories') ? 'categories' : q.has('stats') ? 'stats' : 'calendar'
+  return q.has('assistant') ? 'assistant' : q.has('categories') ? 'categories' : q.has('stats') ? 'stats' : q.has('debug') ? 'debug' : 'calendar'
 }
-const URLS: Record<Section, string> = { calendar: '/', assistant: '/?assistant', categories: '/?categories', stats: '/?stats' }
+const URLS: Record<Section, string> = { calendar: '/', assistant: '/?assistant', categories: '/?categories', stats: '/?stats', debug: '/?debug' }
 const errorText = (e: unknown) => e instanceof ApiError && e.hint ? e.message + ' · ' + e.hint : e instanceof Error ? e.message : String(e)
 
 const SOLO_EVENT = new URLSearchParams(location.search).get('event')  // встреча в отдельном окне
@@ -53,7 +54,7 @@ export default function App() {
   const [section, setSection] = useState<Section>(sectionOf)
   const assistant = section === 'assistant'
   // разделы остаются в памяти после первого открытия: черновики категорий не теряются при переходах
-  const [visited, setVisited] = useState(() => ({ assistant: sectionOf() === 'assistant', categories: sectionOf() === 'categories', stats: sectionOf() === 'stats' }))
+  const [visited, setVisited] = useState(() => ({ assistant: sectionOf() === 'assistant', categories: sectionOf() === 'categories', stats: sectionOf() === 'stats', debug: sectionOf() === 'debug' }))
   const [catsDirty, setCatsDirty] = useState(false)
   const [width, setWidth] = useState(window.innerWidth)
   const [left, setLeft] = useState<boolean | null>(null)
@@ -470,6 +471,8 @@ export default function App() {
             Категории{catsDirty && <i className="nav-dirty" aria-label="есть несохранённые правки" />}</button>
           <button aria-current={section === 'stats' ? 'page' : undefined} onClick={() => navigate('stats')}
             title="Статистика встреч: время, категории, дни, люди">Статистика</button>
+          <button aria-current={section === 'debug' ? 'page' : undefined} onClick={() => navigate('debug')}
+            title="Отладка: запросы к модели, её ответы и почему выбрана категория">Отладка</button>
         </nav>
         {(assistant || !inboxVisible) && width >= 1050 && reminder}
         <div className="global-actions">
@@ -504,6 +507,13 @@ export default function App() {
         <div className="work stats-work">
           <StatsPage active={section === 'stats'} onError={onError} onOpenEvent={id => openEvent(id)} />
           {section === 'stats' && panels}
+        </div>
+      </div>}
+      {visited.debug && <div className="mode-content" hidden={section !== 'debug'}>
+        {section === 'debug' && feedback}
+        <div className="work stats-work">
+          <DebugPage active={section === 'debug'} onError={onError} />
+          {section === 'debug' && panels}
         </div>
       </div>}
       <div className="mode-content" hidden={section !== 'calendar'}>

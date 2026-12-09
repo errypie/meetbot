@@ -380,6 +380,58 @@ class Api(unittest.TestCase):
                     {"poll_seconds": 1}, {"nope": 1}, {"ews_server": "https://x"}, {"polling_enabled": "yes"}):
             self.assertEqual(self.call("PUT", "/api/settings", bad)[0], 400, bad)
 
+    def test_debug_journal(self):
+        backend = FakeBackend().start()
+        self.addCleanup(backend.server_close)
+        self.addCleanup(backend.shutdown)
+        self.call("DELETE", "/api/debug/log")
+        try:
+            url = self.call("POST", "/api/llm/login", {"llm_base": backend.base, "llm_login": "user@sigma.sbrf.ru"})[1]["login_url"]
+            urllib.request.urlopen(url).read()
+            self.call("POST", "/api/llm/test", {"prompt": "работает?"})
+            status, log, _ = self.call("GET", "/api/debug/log?kind=llm")
+            self.assertEqual(status, 200, log)
+            first = log["items"][0]
+            self.assertEqual((first["purpose"], first["status"], first["model"], first["title"]),
+                             ("Пробный запрос из настроек", "ok", "Fake-1", "работает?"))
+            item = self.call("GET", "/api/debug/log/{}".format(first["id"]))[1]
+            self.assertEqual(item["data"]["request"]["messages"], [{"role": "user", "content": "работает?"}])
+            self.assertEqual(item["data"]["response"], "echo: работает?")
+            self.assertNotIn(self.worker.gigacode.profile.device_code, json.dumps(item))  # секретов в журнале нет
+            # категория: правила не подошли, спросили модель — видно и правила, и запрос к модели
+            inv = next(i for i in self.call("GET", "/api/invites")[1]["invites"] if "Омегой" in i["subject"])
+            cats = [{"name": "Релизы", "words": ["релиз"]}, {"name": "Интеграции", "prompt": "встречи про интеграции"}]
+            self.call("POST", "/api/categories/test", {"categories": cats, "invite_id": inv["id"], "llm": True})
+            row = self.call("GET", "/api/debug/log?kind=category")[1]["items"][0]
+            self.assertEqual((row["purpose"], row["title"]), ("Проверка категорий", inv["subject"]))
+            data = self.call("GET", "/api/debug/log/{}".format(row["id"]))[1]["data"]
+            self.assertEqual([st["hits"] for st in data["steps"]], [[], []])
+            self.assertTrue(data["llm"]["asked"])
+            self.assertIn("Интеграции: встречи про интеграции", data["llm"]["prompt"])
+            self.assertTrue(data["llm"]["answer"].startswith("echo: "))
+            self.assertEqual(data["result"]["by"], "none")
+            linked = self.call("GET", "/api/debug/log/{}".format(data["llm"]["log_id"]))[1]
+            self.assertEqual(linked["purpose"], "Категория приглашения")
+            # правило сработало — модель не спрашивали, видно какое правило
+            self.call("POST", "/api/categories/test", {"categories": [{"name": "Омега", "words": ["омег"]}], "invite_id": inv["id"]})
+            data = self.call("GET", "/api/debug/log/{}".format(self.call("GET", "/api/debug/log?kind=category")[1]["items"][0]["id"]))[1]["data"]
+            self.assertEqual((data["result"]["by"], data["steps"][0]["hits"][0]["value"]), ("rules", "омег"))
+            self.assertFalse(data["llm"]["asked"])
+            counts = self.call("GET", "/api/debug/log")[1]["counts"]
+            self.assertEqual((counts["llm"], counts["category"]), (2, 2))
+            self.assertEqual(self.call("GET", "/api/debug/log?q=" + urllib.request.quote("Омег"))[1]["items"][0]["kind"], "category")
+            # журнал выключен — новых записей нет
+            self.call("PUT", "/api/settings", {"debug_log": False})
+            self.call("POST", "/api/llm/test", {"prompt": "ещё"})
+            self.assertEqual(self.call("GET", "/api/debug/log")[1]["counts"]["all"], 4)
+            for bad in ("?kind=x", "?status=x", "?before=a"):
+                self.assertEqual(self.call("GET", "/api/debug/log" + bad)[0], 400, bad)
+            self.assertEqual(self.call("GET", "/api/debug/log/999999")[0], 404)
+            self.call("DELETE", "/api/debug/log")
+            self.assertEqual(self.call("GET", "/api/debug/log")[1]["items"], [])
+        finally:
+            self.call("PUT", "/api/settings", {"llm_base": "gigacode.sberbank.ru", "llm_login": "", "debug_log": True})
+
     def test_gigacode_login_api(self):
         backend = FakeBackend().start()
         self.addCleanup(backend.server_close)
@@ -395,6 +447,8 @@ class Api(unittest.TestCase):
             status, data, _ = self.call("GET", "/api/llm/check")
             self.assertTrue(data["ready"], data)
             self.assertEqual(data["models"], ["Fake-1", "Fake-2"])
+            self.assertEqual(data["model_list"], [{"id": "Fake-1", "label": ""}, {"id": "Fake-2", "label": "Fake Pro"}])
+            self.assertEqual(self.call("GET", "/api/llm/check?reload=1")[1]["models"], ["Fake-1", "Fake-2"])
             status, data, _ = self.call("POST", "/api/llm/test", {"prompt": "работает?"})
             self.assertEqual((status, data["response"]), (200, "echo: работает?"))
             status, data, _ = self.call("POST", "/api/llm/logout")
@@ -975,7 +1029,7 @@ class DayContext(unittest.TestCase):
             def complete(self, prompt, system="", timeout=None, history=None):
                 seen.update(prompt=prompt, history=history, system=system)
                 return "ok"
-        self.worker.llm = lambda: Model()
+        self.worker.llm = lambda **_: Model()
         now = datetime.now(timezone.utc)
         self.assertEqual(assistant.ask_with_context(self.worker, "вопрос", now, self.q["id"]), "ok")
         self.assertEqual([h["role"] for h in seen["history"]], ["user", "assistant"])

@@ -545,8 +545,9 @@ class Handler(BaseHTTPRequestHandler):
     # --- модель ------------------------------------------------------------------
     @route("GET", "/api/llm/check")
     def llm_check(self):
+        """Состояние GigaCode; ?reload=1 — заново прочитать каталог моделей контура."""
         self.worker._llm_cache = (0.0, None)
-        self._json(self.worker.check_llm())
+        self._json(self.worker.check_llm(reload=self.query().get("reload") == "1"))
 
     @route("POST", "/api/llm/login")
     def llm_login(self):
@@ -560,6 +561,35 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "Укажите контур и логин GigaCode", "invalid_settings")
         self._json(self.worker.gigacode_login())
 
+    # --- отладка: журнал запросов к модели и выбора категорий --------------------------
+    @route("GET", "/api/debug/log")
+    def debug_log(self):
+        """Записи журнала, новые сверху: ?kind=llm|category, ?status=error, ?q=поиск, ?before=id, ?limit=."""
+        q = self.query()
+        kind, status = q.get("kind") or "", q.get("status") or ""
+        if kind not in ("", "llm", "category") or status not in ("", "ok", "error"):
+            raise ApiError(400, "kind — llm или category, status — ok или error", "invalid_filter")
+        before = q.get("before") or ""
+        limit = q.get("limit") or "100"
+        if (before and not before.isdigit()) or not limit.isdigit():
+            raise ApiError(400, "before и limit — числа", "invalid_filter")
+        items = self.worker.db.ai_logs(kind, status, (q.get("q") or "").strip()[:200], int(before) if before else None,
+                                       max(1, min(300, int(limit))))
+        self._json({"items": items, "counts": self.worker.db.ai_log_counts(),
+                    "enabled": bool(self.worker.db.settings().get("debug_log", True))})
+
+    @route("GET", "/api/debug/log/{lid}")
+    def debug_log_item(self, lid):
+        item = self.worker.db.ai_log(int(lid)) if lid.isdigit() else None
+        if item is None:
+            raise ApiError(404, "Записи журнала нет — возможно, её уже вытеснили новые", "not_found")
+        self._json(item)
+
+    @route("DELETE", "/api/debug/log")
+    def debug_log_clear(self):
+        self.worker.db.clear_ai_log()
+        self._json({"ok": True})
+
     @route("POST", "/api/llm/logout")
     def llm_logout(self):
         self._json(self.worker.gigacode_logout())
@@ -568,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
     def llm_test(self):
         prompt = str(self.body().get("prompt") or "Ответь одним словом: работает?")[:2000]
         started = datetime.now(timezone.utc)
-        llm = self.worker.llm()
+        llm = self.worker.llm(purpose="Пробный запрос из настроек")
         text = llm.complete(prompt)
         self._json({"model": llm.model or None, "response": text,
                     "elapsed_ms": int((datetime.now(timezone.utc) - started).total_seconds() * 1000)})

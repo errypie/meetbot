@@ -731,10 +731,61 @@ paths:
                               email: {type: string}
                               name: {type: string}
 
+  /api/debug/log:
+    get:
+      summary: Журнал отладки — запросы к модели и выбор категорий, новые сверху
+      parameters:
+        - {name: kind, in: query, schema: {type: string, enum: [llm, category]}}
+        - {name: status, in: query, schema: {type: string, enum: [ok, error]}}
+        - {name: q, in: query, schema: {type: string}, description: поиск по подписи, назначению и содержимому}
+        - {name: before, in: query, schema: {type: integer}, description: записи старше этого id — следующая страница}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 300, default: 100}}
+      responses:
+        "200":
+          description: Записи без содержимого и счётчики
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: {type: boolean, description: пишется ли журнал (настройка debug_log)}
+                  counts:
+                    type: object
+                    properties: {all: {type: integer}, llm: {type: integer}, category: {type: integer}, error: {type: integer}}
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/DebugRow"}
+        "400": {description: Неверный фильтр}
+    delete:
+      summary: Очистить журнал отладки
+      responses:
+        "200": {description: "{ok: true}"}
+  /api/debug/log/{id}:
+    get:
+      summary: Запись журнала целиком
+      description: >
+        kind=llm — data.request (model, messages, params), data.response, data.error, data.raw, data.usage.
+        kind=category — data.item (встреча), data.result (category, why, by: rules|model|none), data.steps (категории
+        по порядку: правила и совпадения hits), data.llm (asked, prompt, answer, error, log_id — запрос к модели).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: Запись
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/DebugRow"}
+                  - {type: object, properties: {data: {type: object}}}
+        "404": {description: Записи нет (журнал хранит последние 1000)}
+
   /api/llm/check:
     get:
       tags: [Модель]
       summary: Состояние встроенного клиента GigaCode (вход, токен, каталог моделей), без запроса к модели
+      parameters:
+        - {name: reload, in: query, schema: {type: string, enum: ["1"]}, description: заново прочитать каталог моделей из /api/v2/config}
       responses:
         "200":
           description: OK
@@ -925,6 +976,17 @@ components:
                   code: {type: string, example: exchange_error}
                   hint: {type: string, description: что сделать пользователю}
   schemas:
+    DebugRow:
+      type: object
+      properties:
+        id: {type: integer}
+        at: {type: string, format: date-time}
+        kind: {type: string, enum: [llm, category]}
+        purpose: {type: string, description: зачем был запрос, например «Ассистент — вопрос в чате»}
+        status: {type: string, enum: [ok, error]}
+        ms: {type: integer, nullable: true}
+        model: {type: string}
+        title: {type: string, description: вопрос пользователя, начало запроса или тема встречи}
     Person:
       type: object
       properties:
@@ -1149,6 +1211,11 @@ components:
         login: {type: string, nullable: true}
         model: {type: string, nullable: true}
         models: {type: array, nullable: true, items: {type: string}}
+        model_list:
+          type: array
+          nullable: true
+          description: каталог моделей контура; label — понятное имя, если контур его прислал
+          items: {type: object, properties: {id: {type: string}, label: {type: string}}}
         login_url: {type: string, nullable: true, description: ссылка для входа, пока state = needs_login}
         seconds_left: {type: integer, nullable: true, description: сколько ещё живёт токен}
         error: {type: string, nullable: true}
@@ -1202,5 +1269,6 @@ components:
         llm_base: {type: string, default: gigacode.sberbank.ru, description: контур GigaCode}
         llm_login: {type: string, description: "логин GigaCode, например user@sigma.sbrf.ru; пустой при запуске заполняется доменной учёткой машины"}
         llm_ca_file: {type: string, description: "корневой сертификат компании для GigaCode (файл или папка); пусто — ca_bundle и системные"}
+        debug_log: {type: boolean, description: "записывать запросы к модели и выбор категорий в журнал отладки"}
         llm_model: {type: string, description: пусто — первая модель каталога контура}
         llm_timeout: {type: integer, minimum: 5, maximum: 1800}

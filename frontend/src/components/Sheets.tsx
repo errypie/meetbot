@@ -176,7 +176,15 @@ function GigaCodeSection({ s, set, onError }: {
     try { setLlm(await api.llmLogout()); setWaiting(false) } catch (e) { onError(e) } finally { setBusy(false) }
   }
   const [label, tone] = (llm && LLM_STATE[llm.state]) || (llm?.ready ? LLM_STATE.ready : LLM_STATE.idle)
-  const models = llm?.models ?? []
+  const catalog = llm?.model_list ?? (llm?.models ?? []).map(id => ({ id, label: '' }))
+  const ids = catalog.map(m => m.id)
+  const nameOf = (m: { id: string; label: string }) => m.label ? `${m.label} · ${m.id}` : m.id
+  const ready = llm?.state === 'ready'
+  const [loadingModels, setLoadingModels] = useState(false)
+  const reloadModels = async () => {
+    setLoadingModels(true)
+    try { setLlm(await api.llmCheck(true)) } catch (e) { onError(e) } finally { setLoadingModels(false) }
+  }
   return (
     <section>
       <h4>GigaCode <span className={'pill ' + tone}>{label}</span></h4>
@@ -195,15 +203,19 @@ function GigaCodeSection({ s, set, onError }: {
             Пусто — сертификат из раздела Exchange и системные</div>
         </div>
         <div className="field full"><label>Модель</label>
-          {models.length > 0 ? (
-            <select value={s.llm_model} onChange={e => set('llm_model', e.target.value)}>
-              <option value="">По умолчанию — {models[0]}</option>
-              {models.map(m => <option key={m} value={m}>{m}</option>)}
-              {s.llm_model && !models.includes(s.llm_model) && <option value={s.llm_model}>{s.llm_model} (нет в каталоге)</option>}
+          <div className="model-pick">
+            <select value={s.llm_model} disabled={!catalog.length && !s.llm_model} onChange={e => set('llm_model', e.target.value)}>
+              <option value="">{catalog.length ? `По умолчанию — ${nameOf(catalog[0])}`
+                : !llm ? 'Загружаю список моделей…' : 'Войдите в GigaCode — список моделей придёт с контура'}</option>
+              {catalog.map(m => <option key={m.id} value={m.id}>{nameOf(m)}</option>)}
+              {s.llm_model && !ids.includes(s.llm_model) && <option value={s.llm_model}>{s.llm_model} (нет в каталоге)</option>}
             </select>
-          ) : (
-            <input value={s.llm_model} onChange={e => set('llm_model', e.target.value)} placeholder="Пусто — первая модель каталога" />
-          )}
+            <button className="btn" disabled={!ready || loadingModels} onClick={reloadModels}
+              title="Заново прочитать каталог моделей контура">{loadingModels ? 'Обновляю…' : 'Обновить'}</button>
+          </div>
+          <div className="help">{catalog.length
+            ? `${catalog.length} ${catalog.length === 1 ? 'модель' : catalog.length < 5 ? 'модели' : 'моделей'} в каталоге контура. «По умолчанию» — первая из них`
+            : 'Список берётся из конфигурации контура (/api/v2/config) после входа'}</div>
         </div>
         <div className="field full">
           <div className="gc-actions">

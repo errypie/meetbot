@@ -15,7 +15,7 @@
 .cats-work { flex:1; min-height:0; display:flex }
 .cats-work > .cats-page { flex:1; min-width:0 }
 .stats-work { flex:1; min-height:0; display:flex }
-.stats-work > .stats-page { flex:1; min-width:0 }
+.stats-work > .stats-page, .stats-work > .debug-page { flex:1; min-width:0 }
 .global-actions { margin-left:auto }
 .global-actions .gear { flex:none; width:34px; height:34px }
 .settings-entry { position:relative }

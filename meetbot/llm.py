@@ -5,8 +5,9 @@
 """
 from __future__ import annotations
 
+import json
 import time
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from .gigacode import GigaCode, GigaCodeError
 
@@ -15,20 +16,58 @@ class LLMError(RuntimeError):
     pass
 
 
+MAX_LOG_TEXT = 60_000  # столько символов ответа и сообщений попадает в журнал отладки
+
+
 class LLMClient:
-    def __init__(self, gigacode: GigaCode, model: str = "", timeout: float = 120):
+    def __init__(self, gigacode: GigaCode, model: str = "", timeout: float = 120, *,
+                 purpose: str = "", title: str = "", log: Optional[Callable[..., int]] = None):
+        """purpose — зачем запрос (видно на странице «Отладка»); log(kind, purpose, status, title, data, ms, model)."""
         self.gigacode = gigacode
         self.model = model
         self.timeout = timeout
+        self.purpose = purpose
+        self.title = title
+        self.log = log
+        self.last_log_id: Optional[int] = None
 
     def chat(self, body: dict, *, timeout: Optional[float] = None) -> dict:
         """OpenAI ``chat/completions``: ``{"messages": [...], ...}`` → ответ как есть."""
         body = dict(body)
         body.setdefault("model", self.model or "default")
+        started = time.time()
         try:
-            return self.gigacode.chat(body, timeout=timeout or self.timeout)
+            out = self.gigacode.chat(body, timeout=timeout or self.timeout)
         except GigaCodeError as e:
-            raise LLMError(_with_login(e, self.gigacode)) from None
+            msg = _with_login(e, self.gigacode)
+            self._journal(body, None, msg, started)
+            raise LLMError(msg) from None
+        self._journal(body, out, None, started)
+        return out
+
+    def _journal(self, body: dict, out: Optional[dict], error: Optional[str], started: float) -> None:
+        """Запрос и ответ — в журнал отладки. Журнал никогда не ломает сам запрос."""
+        if not self.log:
+            return
+        try:
+            messages = [{"role": m.get("role"), "content": _cut(m.get("content"))} for m in body.get("messages") or []]
+            text = ""
+            try:
+                text = (out or {})["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError):
+                pass
+            last_user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+            data = {"request": {"model": body.get("model"), "messages": messages,
+                                "params": {k: v for k, v in body.items() if k not in ("messages", "model")}},
+                    "response": _cut(text), "error": error,
+                    "raw": _cut(json.dumps(out, ensure_ascii=False)) if out is not None else None,
+                    "usage": (out or {}).get("usage"), "timeout": self.timeout}
+            model = (out or {}).get("model") or (body.get("model") if body.get("model") != "default" else "")
+            self.last_log_id = self.log("llm", self.purpose or "Запрос к модели", "error" if error else "ok",
+                                        " ".join(str(self.title or last_user).split())[:200], data,
+                                        int((time.time() - started) * 1000), model or "")
+        except Exception:  # noqa: BLE001
+            pass
 
     def complete(self, prompt: str, system: str = "", *, timeout: Optional[float] = None,
                  history: Optional[List[dict]] = None) -> str:
@@ -43,21 +82,26 @@ class LLMClient:
         except (KeyError, IndexError, TypeError):
             raise LLMError("В ответе модели нет choices[0].message.content") from None
 
-    def check(self) -> dict:
-        """Готов ли вход, без запроса к модели: токен и каталог моделей."""
+    def check(self, reload: bool = False) -> dict:
+        """Готов ли вход, без запроса к модели: токен и каталог моделей (reload — перечитать каталог)."""
         started = time.time()
         error = None
         try:
             self.gigacode.token()
-            self.gigacode.config()
+            self.gigacode.config(force=reload)
         except GigaCodeError as e:
             error = str(e)
         st = self.gigacode.status()
         return {"state": st["state"], "ready": st["state"] == "ready" and not error,
                 "reachable": st["state"] in ("ready", "needs_login"), "base": st["base"], "login": st["login"],
-                "model": self.model or None, "models": st["models"], "login_url": st["login_url"],
+                "model": self.model or None, "models": st["models"], "model_list": st["model_list"], "login_url": st["login_url"],
                 "seconds_left": st["seconds_left"], "error": error,
                 "latency_ms": int((time.time() - started) * 1000)}
+
+
+def _cut(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= MAX_LOG_TEXT else text[:MAX_LOG_TEXT] + "\n… (обрезано, всего {} символов)".format(len(text))
 
 
 def _with_login(e: GigaCodeError, gc: GigaCode) -> str:

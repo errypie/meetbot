@@ -67,9 +67,11 @@ def day_history(worker, now: datetime, before_id: Optional[int] = None, after_id
     return list(reversed(out))
 
 
-def ask_with_context(worker, prompt: str, now: datetime, user_msg_id: int, timeout: float = 18) -> str:
-    """Вопрос модели с памятью о сегодняшнем разговоре: прошлые реплики дня уходят в messages."""
-    return worker.llm().complete(prompt, SYSTEM_PROMPT, timeout=timeout,
+def ask_with_context(worker, prompt: str, now: datetime, user_msg_id: int, timeout: float = 18,
+                     question: str = "") -> str:
+    """Вопрос модели с памятью о сегодняшнем разговоре: прошлые реплики дня уходят в messages.
+    question — то, что написал пользователь: подпись запроса в журнале отладки."""
+    return worker.llm(purpose="Ассистент: вопрос в чате", title=question).complete(prompt, SYSTEM_PROMPT, timeout=timeout,
                                  history=day_history(worker, now, user_msg_id))
 
 
@@ -128,7 +130,7 @@ def summarize_invite(worker, inv: dict) -> str:
         ).format(subj=inv.get("subject") or "", org=inv.get("organizer_name") or inv.get("organizer") or "",
                  body=body[:2500])
         try:
-            res = (worker.llm().complete(prompt, timeout=12) or "").strip()
+            res = (worker.llm(purpose="Саммари приглашения").complete(prompt, timeout=12) or "").strip()
             if res:
                 summary = re.sub(r"\s+", " ", res)[:360]
         except Exception:  # noqa: BLE001
@@ -777,7 +779,7 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
         ).format(now=now.strftime("%Y-%m-%d %H:%M (%A)"), sched="\n".join(lines) or "(встреч нет)", q=clean,
                  who="Упомянуты: {}\n".format(who) if who else "")
         try:
-            ans = (ask_with_context(worker, prompt, now, user_msg["id"]) or "").strip()
+            ans = (ask_with_context(worker, prompt, now, user_msg["id"], question=text) or "").strip()
             if ans:
                 bot_msg = worker.db.add_chat_message("assistant", "text", ans)
                 return {"user": user_msg, "reply": bot_msg}

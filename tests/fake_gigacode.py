@@ -74,7 +74,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not self._token_ok():
                 return self._json(401, {"error": "unauthorized"})
             return self._json(200, {"chat": {"url": self.server.base + "/api/v2/chat/completions",
-                                             "models": [{"model": "Fake-1"}, {"model": "Fake-2"}]}})
+                                             "models": [{"model": "Fake-1"}, {"model": "Fake-2", "name": "Fake Pro"}]}})
         self._json(404, {"error": "not_found"})
 
     def do_POST(self):

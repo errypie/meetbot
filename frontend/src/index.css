@@ -636,3 +636,6 @@ aside.insp { width: var(--insp-w, 348px); min-width: 270px; max-width: 600px; ov
   .set-pane { padding: 16px }
   .settings-grid { grid-template-columns: 1fr }
 }
+.model-pick { display: flex; gap: 8px }
+.model-pick select { flex: 1; min-width: 0 }
+.model-pick .btn { flex: none; height: 40px; border-radius: 10px }

@@ -391,19 +391,50 @@ class Worker:
             return self.db.update_invite(iid, inv["status"], {"auto_error": str(e)[:500]})
         return out
 
-    def _categorize(self, item: dict, cats: List[dict], use_llm: bool = True):
-        """(категория, почему, промпт для модели, ошибка модели): сначала правила, потом модель."""
+    def _categorize(self, item: dict, cats: List[dict], use_llm: bool = True, source: str = "triage"):
+        """(категория, почему, промпт для модели, ошибка модели): сначала правила, потом модель.
+
+        Весь разбор — какие правила каждой категории подошли, что спросили у модели и что она ответила —
+        уходит в журнал отладки (страница «Отладка»)."""
+        started = time.time()
         cat, why = cats_mod.classify(cats, item)
         prompt = None if cat else cats_mod.llm_prompt(cats, item)
-        error = ""
+        error, raw, llm_log = "", None, None
         if prompt and use_llm:
+            llm = self.llm(timeout=TRIAGE_LLM_TIMEOUT, purpose="Категория приглашения")
             try:
-                llm = self.llm(timeout=TRIAGE_LLM_TIMEOUT)
-                cat = cats_mod.parse_llm(llm.complete(prompt), cats)
+                raw = llm.complete(prompt)
+                cat = cats_mod.parse_llm(raw, cats)
                 why = "так решила модель" if cat else ""
             except Exception as e:  # noqa: BLE001 — без модели остаёмся без категории
                 error = "{}: {}".format(type(e).__name__, e)
+            llm_log = llm.last_log_id
+        if self.db.settings().get("debug_log", True):
+            try:
+                self._journal_category(item, cats, cat, why, prompt, raw, error, use_llm, source, llm_log, started)
+            except Exception:  # noqa: BLE001 — журнал не мешает разбору
+                pass
         return cat, why, prompt, error
+
+    def _journal_category(self, item, cats, cat, why, prompt, raw, error, use_llm, source, llm_log, started):
+        steps = [{"index": i, "name": c["name"], "color": c["color"], "has_prompt": bool(c["prompt"]),
+                  "prompt": c["prompt"],
+                  "rules": {"outlook": c["outlook"], "organizers": c["organizers"], "words": c["words"]},
+                  "hits": [{"field": f, "value": v, "text": t} for f, v, t in cats_mod.hits(c, item)]}
+                 for i, c in enumerate(cats)]
+        by = "rules" if cat and why != "так решила модель" else "model" if cat else "none"
+        data = {"source": source,
+                "item": {k: item.get(k) for k in ("subject", "organizer", "organizer_name", "start", "end",
+                                                  "categories", "location")},
+                "body": (item.get("body") or "")[:3000],
+                "result": {"category": cat["name"] if cat else None, "color": cat["color"] if cat else None,
+                           "why": why, "by": by},
+                "steps": steps, "llm": {"asked": bool(prompt and use_llm), "skipped": bool(prompt and not use_llm),
+                                        "no_descriptions": not prompt and not cat, "prompt": prompt,
+                                        "answer": raw, "error": error or None, "log_id": llm_log}}
+        purpose = "Проверка категорий" if source == "test" else "Категория приглашения"
+        self.db.add_ai_log("category", purpose, "error" if error else "ok", item.get("subject") or "без темы", data,
+                           int((time.time() - started) * 1000))
 
     def _decide(self, item: dict, cat: dict):
         """(решение по правилам категории, с чем пересекается) для приглашения или встречи."""
@@ -483,7 +514,7 @@ class Worker:
             kind = "event"
         else:
             raise ValueError("Выберите встречу для проверки")
-        cat, why, prompt, error = self._categorize(item, cats, use_llm)
+        cat, why, prompt, error = self._categorize(item, cats, use_llm, source="test")
         by = "rules" if cat and why != "так решила модель" else "model" if cat else "none"
         decision, clash = self._decide(item, cat) if cat else (None, None)
         return {"kind": kind, "subject": item.get("subject") or "", "start": item.get("start"), "end": item.get("end"),
@@ -1029,7 +1060,7 @@ class Worker:
                  context="Сегодняшний разговор (на него могут ссылаться: «с ним же», «перенеси её»):\n{}\n\n".format(
                      context[-3000:]) if context else "")
         try:
-            raw = self.llm().complete(prompt, timeout=15)
+            raw = self.llm(purpose="Разбор команды планирования").complete(prompt, timeout=15)
             m = re.search(r"\{.*\}", raw or "", re.S)
             parsed = _json.loads(m.group(0)) if m else None
             if isinstance(parsed, dict):
@@ -1116,15 +1147,17 @@ class Worker:
             for e, i in fb.items()]}
 
     # --- состояние --------------------------------------------------------------
-    def llm(self, timeout: Optional[float] = None) -> LLMClient:
+    def llm(self, timeout: Optional[float] = None, purpose: str = "", title: str = "") -> LLMClient:
+        """Клиент модели; purpose и title — подпись запроса в журнале отладки (title по умолчанию — сам запрос)."""
         s = self.db.settings()
-        return LLMClient(self.gigacode, s["llm_model"], timeout if timeout is not None else float(s["llm_timeout"]))
+        return LLMClient(self.gigacode, s["llm_model"], timeout if timeout is not None else float(s["llm_timeout"]),
+                         purpose=purpose, title=title, log=self.db.add_ai_log if s.get("debug_log", True) else None)
 
-    def check_llm(self, fresh: bool = False) -> dict:
+    def check_llm(self, fresh: bool = False, reload: bool = False) -> dict:
         at, cached = self._llm_cache
-        if cached and not fresh and time.time() - at < LLM_CHECK_TTL:
+        if cached and not fresh and not reload and time.time() - at < LLM_CHECK_TTL:
             return cached
-        out = self.llm(timeout=10).check()
+        out = self.llm(timeout=10).check(reload=reload)
         out["hint"] = hint_for("llm", out["error"])
         self._llm_cache = (time.time(), out)
         return out

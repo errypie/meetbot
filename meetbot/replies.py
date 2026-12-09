@@ -254,7 +254,7 @@ def _llm_pick(worker, text: str, pool: List[dict], context: str) -> List[dict]:
               'Верни ТОЛЬКО JSON: {{"ids": [номера]}}; если непонятно — {{"ids": []}}.').format(
         ctx="Сегодняшний разговор:\n{}\n\n".format(context[-2000:]) if context else "", lines=lines, text=text)
     try:
-        raw = worker.llm().complete(prompt, timeout=15) or ""
+        raw = worker.llm(purpose="Ответ на встречи: какие встречи имел в виду").complete(prompt, timeout=15) or ""
         m = re.search(r"\{.*\}", raw, re.S)
         ids = json.loads(m.group(0)).get("ids") if m else []
         return [pool[i - 1] for i in ids if isinstance(i, int) and 1 <= i <= min(30, len(pool))]

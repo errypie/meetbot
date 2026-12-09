@@ -231,6 +231,8 @@ export interface LLMCheck {
   login: string | null
   model: string | null
   models: string[] | null
+  /** каталог моделей контура; label — понятное имя, если контур его прислал */
+  model_list?: { id: string; label: string }[] | null
   login_url: string | null
   seconds_left: number | null
   error: string | null
@@ -275,6 +277,7 @@ export interface Settings {
   llm_login: string
   /** корневой сертификат компании для GigaCode; пусто — тот же, что для Exchange */
   llm_ca_file: string
+  debug_log: boolean
   llm_model: string
   llm_timeout: number
 }
@@ -435,7 +438,38 @@ const q = (params: Record<string, string | undefined>) => {
   return str ? `?${str}` : ''
 }
 
+// --- отладка: журнал запросов к модели и выбора категорий ---
+export type DebugKind = 'llm' | 'category'
+export interface DebugRow {
+  id: number; at: string; kind: DebugKind; purpose: string; status: 'ok' | 'error'; ms: number | null; model: string; title: string
+}
+export interface DebugList {
+  items: DebugRow[]; counts: { all: number; llm: number; category: number; error: number }; enabled: boolean
+}
+export interface DebugLLM {
+  request: { model: string; messages: { role: string; content: string }[]; params: Record<string, unknown> }
+  response: string; error: string | null; raw: string | null; usage: Record<string, number> | null; timeout: number
+}
+export interface DebugCategory {
+  source: 'triage' | 'test'
+  item: { subject: string; organizer: string; organizer_name: string; start: string; end: string; categories: string[] | null; location: string | null }
+  body: string
+  result: { category: string | null; color: string | null; why: string; by: 'rules' | 'model' | 'none' }
+  steps: { index: number; name: string; color: string; has_prompt: boolean; prompt: string
+           rules: { outlook: string[]; organizers: string[]; words: string[] }
+           hits: { field: 'outlook' | 'organizers' | 'words'; value: string; text: string }[] }[]
+  llm: { asked: boolean; skipped: boolean; no_descriptions: boolean; prompt: string | null; answer: string | null; error: string | null; log_id: number | null }
+}
+export type DebugItem = (DebugRow & { kind: 'llm'; data: DebugLLM }) | (DebugRow & { kind: 'category'; data: DebugCategory })
+
 export const api = {
+  debugLog: (f: { kind?: string; status?: string; q?: string; before?: number }) => {
+    const q = new URLSearchParams()
+    Object.entries(f).forEach(([k, v]) => { if (v) q.set(k, String(v)) })
+    return req<DebugList>('GET', '/api/debug/log' + (q.toString() ? '?' + q : ''))
+  },
+  debugItem: (id: number) => req<DebugItem>('GET', '/api/debug/log/' + id),
+  debugClear: () => req<{ ok: boolean }>('DELETE', '/api/debug/log'),
   health: () => req<Health>('GET', '/api/health'),
   me: () => req<Me>('GET', '/api/me'),
   settings: () => req<Settings>('GET', '/api/settings'),
@@ -489,7 +523,7 @@ export const api = {
     req<SlotsResult>('POST', '/api/slots', p),
   rooms: () => req<{ lists: RoomList[] }>('GET', '/api/rooms'),
   people: (query: string) => req<{ people: DirectoryPerson[] }>('GET', `/api/people${q({ q: query })}`),
-  llmCheck: () => req<LLMCheck>('GET', '/api/llm/check'),
+  llmCheck: (reload = false) => req<LLMCheck>('GET', '/api/llm/check' + (reload ? '?reload=1' : '')),
   llmLogin: (llm_base: string, llm_login: string) => req<LLMCheck>('POST', '/api/llm/login', { llm_base, llm_login }),
   llmLogout: () => req<LLMCheck>('POST', '/api/llm/logout'),
 }
