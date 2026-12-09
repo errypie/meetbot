@@ -27,6 +27,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # модель: GigaCode встроен в meetbot — нужны только контур и логин, вход один раз в браузере
     "llm_base": "gigacode.sberbank.ru",
     "llm_login": "",
+    "llm_ca_file": "",  # корневой сертификат компании для GigaCode; пусто — тот же, что для Exchange
     "llm_model": "",
     "llm_timeout": 120,
 }

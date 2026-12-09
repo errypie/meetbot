@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
         self.worker.db.save_settings(values)
         if any(values.get(k, old[k]) != old[k] for k in ("ews_server", "ews_email", "ca_bundle")):
             self.worker.reset_source()
-        if any(values.get(k, old[k]) != old[k] for k in ("llm_base", "llm_login", "ca_bundle")):
+        if any(values.get(k, old[k]) != old[k] for k in ("llm_base", "llm_login", "llm_ca_file", "ca_bundle")):
             self.worker.sync_gigacode()
         self.worker._llm_cache = (0.0, None)
         self.worker._my_hours = (0.0, None)
@@ -630,6 +630,8 @@ def clean_settings(body: dict, old: dict) -> dict:
             normalize_base(merged["llm_base"])
         except ValueError as e:
             raise ApiError(400, str(e), "invalid_settings")
+    if merged["llm_ca_file"] and not os.path.exists(os.path.expanduser(merged["llm_ca_file"])):
+        raise ApiError(400, "Сертификат GigaCode не найден: {}".format(merged["llm_ca_file"]), "invalid_settings")
     if merged["llm_login"] and not re.fullmatch(r"[^\s@]+(@[^\s@]+)?", merged["llm_login"]):
         raise ApiError(400, "Логин GigaCode — например user@sigma.sbrf.ru", "invalid_settings")
     if merged["jazz_link"] and not (re.fullmatch(r"https://[^\s]+", merged["jazz_link"]) and len(merged["jazz_link"]) <= 500):

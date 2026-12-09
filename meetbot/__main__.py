@@ -29,6 +29,9 @@ def main():
     worker = Worker(db, factory)
     if worker.import_gigacode_login():
         print("meetbot: взят вход в GigaCode, уже выполненный на этой машине", flush=True)
+    login = worker.autofill_gigacode_login()
+    if login:
+        print("meetbot: логин GigaCode — {} (из учётной записи этой машины)".format(login), flush=True)
     Handler.worker = worker
     Handler.quiet = not args.verbose
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

@@ -27,7 +27,7 @@ export function SettingsSheet({ health, density, onDensity, onClose, onSaved, on
   const [busy, setBusy] = useState(false)
   // значения по умолчанию — если сервер meetbot старее страницы и каких-то полей ещё не знает
   useEffect(() => {
-    api.settings().then(r => { const v = { llm_base: '', llm_login: '', llm_model: '', ...r }; setS(v); setSaved(v) }).catch(onError)
+    api.settings().then(r => { const v = { llm_base: '', llm_login: '', llm_model: '', llm_ca_file: '', ...r }; setS(v); setSaved(v) }).catch(onError)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const pick = (t: Tab) => { setTab(t); setResult(''); localStorage.setItem('meetbot.setTab', t) }
   const dirty = !!s && !!saved && JSON.stringify(s) !== JSON.stringify(saved)
@@ -132,7 +132,7 @@ export function SettingsSheet({ health, density, onDensity, onClose, onSaved, on
           <div className="settings-grid">
             {field('Сервер', 'ews_server', 'Только имя, без https://', 'text', 'mail.example.ru')}
             {field('Почта', 'ews_email', undefined, 'text', 'user@sberbank.ru')}
-            <div className="full">{field('Корневой сертификат', 'ca_bundle', 'Путь к файлу; пусто — системные. Он же используется для GigaCode')}</div>
+            <div className="full">{field('Корневой сертификат', 'ca_bundle', 'Путь к файлу; пусто — системные. Подходит и для GigaCode, если там не указан свой')}</div>
           </div>
           {ex?.error && !ex.fake && <p className="set-error">{ex.error}</p>}
         </section>}
@@ -186,6 +186,13 @@ function GigaCodeSection({ s, set, onError }: {
         </div>
         <div className="field"><label>Логин</label>
           <input value={s.llm_login} onChange={e => set('llm_login', e.target.value)} placeholder="user@sigma.sbrf.ru" />
+          <div className="help">Подставляется сам — по доменной учётке этой машины</div>
+        </div>
+        <div className="field full"><label>Корневой сертификат</label>
+          <input value={s.llm_ca_file} onChange={e => set('llm_ca_file', e.target.value)}
+            placeholder={s.ca_bundle ? `Как у Exchange: ${s.ca_bundle}` : '/путь/к/корневому-сертификату.crt'} />
+          <div className="help">Файл .crt/.pem или папка с сертификатами компании — нужен, если вход падает с ошибкой SSL.
+            Пусто — сертификат из раздела Exchange и системные</div>
         </div>
         <div className="field full"><label>Модель</label>
           {models.length > 0 ? (

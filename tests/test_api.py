@@ -19,7 +19,7 @@ from meetbot import categories as cats, stats, workhours  # noqa: E402
 from meetbot.app import Handler  # noqa: E402
 from meetbot.db import Database  # noqa: E402
 from meetbot.fake import ME, FakeCalendar  # noqa: E402
-from meetbot.gigacode import GigaCode, GigaCodeError  # noqa: E402
+from meetbot.gigacode import GigaCode, GigaCodeError, Profile  # noqa: E402
 from meetbot.llm import LLMClient, LLMError  # noqa: E402
 from meetbot.slots import find_free_slots, local_tz, parse_iso  # noqa: E402
 from meetbot.worker import Worker  # noqa: E402
@@ -369,8 +369,14 @@ class Api(unittest.TestCase):
                                                              "llm_backend": "proxy", "llm_api_key_set": False})
         self.assertEqual(status, 200, data)  # поля прежних версий от старой вкладки не мешают
         self.assertEqual((data["llm_login"], data["work_days"]), ("user@sigma.sbrf.ru", [0, 4]))
+        cert = os.path.join(tempfile.mkdtemp(), "root.crt")
+        open(cert, "w").close()
+        self.assertEqual(self.call("PUT", "/api/settings", {"llm_ca_file": cert})[0], 200)
+        self.assertEqual(self.worker.gigacode.profile.ca_file, cert)  # свой сертификат GigaCode, не Exchange
+        self.call("PUT", "/api/settings", {"llm_ca_file": ""})
         self.call("PUT", "/api/settings", {"llm_login": "", "work_days": [0, 1, 2, 3, 4]})
         for bad in ({"work_start": "19:00"}, {"llm_base": "http://evil.example"}, {"llm_login": "a b"},
+                    {"llm_ca_file": "/нет/такого/файла.crt"},
                     {"poll_seconds": 1}, {"nope": 1}, {"ews_server": "https://x"}, {"polling_enabled": "yes"}):
             self.assertEqual(self.call("PUT", "/api/settings", bad)[0], 400, bad)
 
@@ -803,6 +809,27 @@ class GigaCodeTest(unittest.TestCase):
         again = Worker(w.db, FakeCalendar)  # перезапуск meetbot: вход сохранился в базе
         self.assertEqual(again.gigacode.profile.device_code, "d" * 64)
         self.assertEqual(again.gigacode.profile.login, "u@x")
+
+    def test_login_from_machine_and_certificate(self):
+        from meetbot.gigacode import _as_login, guess_login
+        self.assertEqual(_as_login("12345678@sigma.example.ru"), "12345678@sigma.example.ru")
+        self.assertEqual(_as_login("sigma.example.ru@12345678"), "12345678@sigma.example.ru")
+        for bad in ("localuser", "a@b", "", "x@y@z"):
+            self.assertIsNone(_as_login(bad), bad)
+        d = tempfile.mkdtemp()
+        os.mkdir(os.path.join(d, "87654321@sigma.example.ru"))
+        from unittest import mock
+        with mock.patch("getpass.getuser", return_value="local"), mock.patch("os.path.expanduser", return_value="/home/local"):
+            self.assertEqual(guess_login(d), "87654321@sigma.example.ru")
+        with self.assertRaises(GigaCodeError) as cm:
+            GigaCode(Profile(base="https://g.example", login="u@x.ru", ca_file=os.path.join(d, "нет.crt")))._ssl_context()
+        self.assertIn("сертификат", str(cm.exception))
+        pem = os.path.join(d, "root.pem")
+        with open(pem, "w") as f:
+            f.write("not a cert")
+        with self.assertRaises(GigaCodeError):
+            GigaCode(Profile(ca_file=pem))._ssl_context()
+        GigaCode(Profile(ca_file=d))._ssl_context()  # папка с сертификатами тоже подходит
 
     def test_base_and_import(self):
         from meetbot.gigacode import import_existing_login, normalize_base

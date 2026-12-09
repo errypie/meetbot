@@ -273,6 +273,8 @@ export interface Settings {
   slot_search_days: number
   llm_base: string
   llm_login: string
+  /** корневой сертификат компании для GigaCode; пусто — тот же, что для Exchange */
+  llm_ca_file: string
   llm_model: string
   llm_timeout: number
 }

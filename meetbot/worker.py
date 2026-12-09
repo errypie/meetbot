@@ -10,7 +10,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from . import categories as cats_mod, html_view, links, stats as stats_mod, workhours
 from .db import Database, now_iso
 from .exchange import CalendarError
-from .gigacode import GigaCode, GigaCodeError, Profile, import_existing_login
+from .gigacode import GigaCode, GigaCodeError, Profile, guess_login, import_existing_login
 from .llm import LLMClient
 from .slots import busy_blocks, conflicts, find_free_slots, parse_iso
 
@@ -55,7 +55,8 @@ HINTS = {
         (r"не настроен", "Укажите контур и логин: Настройки → GigaCode."),
         (r"Вход в GigaCode не выполнен|Подтвердите вход|Войдите", "Войдите в GigaCode: Настройки → GigaCode → «Войти в GigaCode» и подтвердите вход в браузере."),
         (r"missing required claims", "Контур не принял поля запроса токена. Обновите meetbot или сообщите разработчику."),
-        (r"CERTIFICATE_VERIFY_FAILED|certificate verify", "Не проверен сертификат GigaCode. Укажите корневой сертификат компании в настройках Exchange — он общий."),
+        (r"CERTIFICATE_VERIFY_FAILED|certificate verify|Не прочитать сертификат",
+         "Не проверен сертификат GigaCode. Укажите корневой сертификат компании: Настройки → GigaCode → «Корневой сертификат»."),
         (r"недоступен|Connection refused|Errno 61|Errno 111|getaddrinfo|nodename nor servname|timed out",
          "Контур GigaCode не отвечает. Проверьте адрес контура, VPN и прокси (HTTPS_PROXY)."),
     ],
@@ -160,11 +161,22 @@ class Worker:
     def sync_gigacode(self) -> None:
         """Контур, логин и корневой сертификат из настроек → встроенный клиент GigaCode."""
         s = self.db.settings()
+        ca = s["llm_ca_file"] or s["ca_bundle"]
         try:
-            self.gigacode.configure(s["llm_base"], s["llm_login"], ca_file=s["ca_bundle"])
+            self.gigacode.configure(s["llm_base"], s["llm_login"], ca_file=ca)
         except ValueError:
-            self.gigacode.configure("", "", ca_file=s["ca_bundle"])
+            self.gigacode.configure("", "", ca_file=ca)
         self._llm_cache = (0.0, None)
+
+    def autofill_gigacode_login(self) -> Optional[str]:
+        """Логин GigaCode не задан — берём доменную учётку этой машины (user@sigma.sbrf.ru)."""
+        if self.db.settings()["llm_login"]:
+            return None
+        login = guess_login()
+        if login:
+            self.db.save_settings({"llm_login": login})
+            self.sync_gigacode()
+        return login
 
     def import_gigacode_login(self) -> bool:
         """Первый запуск: подхватить вход giga-proxy или CLI gigacode с этой машины, чтобы не входить заново."""

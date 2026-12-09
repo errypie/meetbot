@@ -16,9 +16,11 @@
 from __future__ import annotations
 
 import base64
+import getpass
 import json
 import os
 import platform
+import re
 import secrets
 import ssl
 import threading
@@ -154,6 +156,48 @@ def import_existing_login(proxy_state: str = PROXY_STATE_FILE, cli_device: str =
     except (OSError, UnicodeDecodeError):
         pass
     return {}
+
+
+def _as_login(value: str) -> Optional[str]:
+    """«12345678@sigma.example.ru» или «sigma.example.ru@12345678» → «12345678@sigma.example.ru»; иначе None."""
+    m = re.fullmatch(r"([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+)", (value or "").strip())
+    if not m:
+        return None
+    user, domain = m.groups()
+    if "." not in domain and "." in user:
+        user, domain = domain, user
+    if "." not in domain or not re.search(r"[A-Za-z]{2,}$", domain):
+        return None
+    return "{}@{}".format(user, domain).lower()
+
+
+def guess_login(work_dir: str = "/home/work") -> Optional[str]:
+    """Доменная учётка этой машины: имя пользователя, домашняя папка или папка в /home/work.
+
+    На АРМ доменный пользователь называется «12345678@sigma.example.ru», а его рабочая папка —
+    ``/home/work/12345678@sigma.example.ru``. Без «@домен» (обычная локальная учётка) — None.
+    """
+    candidates = []
+    try:
+        candidates.append(getpass.getuser())
+    except Exception:  # noqa: BLE001
+        pass
+    candidates.append(os.path.basename(os.path.expanduser("~").rstrip("/")))
+    try:
+        uid = os.getuid()
+        for name in sorted(os.listdir(work_dir)):
+            try:
+                if os.stat(os.path.join(work_dir, name)).st_uid == uid:
+                    candidates.append(name)
+            except OSError:
+                continue
+    except (OSError, AttributeError):
+        pass
+    for c in candidates:
+        login = _as_login(c)
+        if login:
+            return login
+    return None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -515,13 +559,7 @@ class GigaCode:
         """Запрос к бэкенду без редиректов. Прокси из окружения (HTTPS_PROXY) учитывается."""
         with self._lock:
             if self._opener is None:
-                p = self._profile
-                ctx = None
-                if p.insecure or p.ca_file:
-                    ctx = ssl.create_default_context(cafile=os.path.expanduser(p.ca_file) if p.ca_file else None)
-                    if p.insecure:
-                        ctx.check_hostname = False
-                        ctx.verify_mode = ssl.CERT_NONE
+                ctx = self._ssl_context()
                 self._opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
             opener = self._opener
         headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
@@ -531,6 +569,24 @@ class GigaCode:
             headers["Authorization"] = "Bearer " + token
         req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data is not None else "GET")
         return opener.open(req, timeout=timeout or self.timeout)
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        """Системные корневые сертификаты плюс сертификат компании (файл .crt/.pem или папка с ними)."""
+        p = self._profile
+        ctx = ssl.create_default_context()
+        if p.ca_file:
+            path = os.path.expanduser(p.ca_file)
+            try:
+                if os.path.isdir(path):
+                    ctx.load_verify_locations(capath=path)
+                else:
+                    ctx.load_verify_locations(cafile=path)
+            except (OSError, ssl.SSLError) as e:
+                raise GigaCodeError("Не прочитать сертификат {}: {}".format(p.ca_file, _reason(e)), status=500)
+        if p.insecure:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        return ctx
 
     def _request_json(self, url: str, *, body: Optional[dict] = None, token: Optional[str] = None) -> dict:
         data = json.dumps(body).encode("utf-8") if body is not None else None

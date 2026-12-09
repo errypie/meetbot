@@ -1200,6 +1200,7 @@ components:
         free_slots_count: {type: integer, minimum: 1, maximum: 20}
         slot_search_days: {type: integer, minimum: 1, maximum: 31}
         llm_base: {type: string, default: gigacode.sberbank.ru, description: контур GigaCode}
-        llm_login: {type: string, description: "логин GigaCode, например user@sigma.sbrf.ru"}
+        llm_login: {type: string, description: "логин GigaCode, например user@sigma.sbrf.ru; пустой при запуске заполняется доменной учёткой машины"}
+        llm_ca_file: {type: string, description: "корневой сертификат компании для GigaCode (файл или папка); пусто — ca_bundle и системные"}
         llm_model: {type: string, description: пусто — первая модель каталога контура}
         llm_timeout: {type: integer, minimum: 5, maximum: 1800}
