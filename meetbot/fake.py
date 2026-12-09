@@ -300,8 +300,17 @@ class FakeCalendar:
                             [{"email": PEOPLE[i][0], "name": PEOPLE[i][1], "response": ""} for i in people],
                 "optional": [], "recurring": False, "categories": []}
 
+    def _cancellation(self) -> dict:
+        """Отмена встречи — как её присылает Exchange: без участников и без времени."""
+        org = PEOPLE[0][0]
+        return {"item_id": "fake-cancel-1", "message_id": "<fake-cancel-1@sigma.example.ru>", "kind": "cancel",
+                "subject": "Отменено: Синк по релизу", "sender": org, "sender_name": NAMES[org],
+                "received_at": to_iso(self.now() - timedelta(hours=7)), "body": "Встреча отменена.",
+                "calendar_id": None}
+
     def _invite_list(self) -> List[dict]:
         base = [self._invite(i, spec, self.now() - timedelta(hours=6 - i)) for i, spec in enumerate(INVITES, 1)]
+        base.append(self._cancellation())
         with self._lock:
             return base + list(self._arrived)
 

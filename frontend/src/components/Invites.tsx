@@ -69,7 +69,7 @@ export function InviteCard({ inv, events, me, open, onExpand, extra, ...p }: Inv
   const conflicts = inv.conflicts ?? []
   const advice = advise(inv, events, detail)
   if (!open) {
-    const others = [...inv.required, ...inv.optional].filter(x => x.email !== me)
+    const others = [...(inv.required ?? []), ...(inv.optional ?? [])].filter(x => x.email !== me)
     return (
       <button className="card small" onClick={onExpand}>
         <div style={{ minWidth: 0 }}>
@@ -102,7 +102,7 @@ export function InviteCard({ inv, events, me, open, onExpand, extra, ...p }: Inv
       <div className="card-row">
         {inv.category && <span className="cat-pill" style={{ background: `${inv.category_color}22`, color: inv.category_color ?? undefined, borderColor: `${inv.category_color}55` }}
           title={inv.category_reason ?? ''}>{inv.category}</span>}
-        <AvatarStack people={[...inv.required, ...inv.optional].filter(x => x.email !== me)} max={5} size={22} />
+        <AvatarStack people={[...(inv.required ?? []), ...(inv.optional ?? [])].filter(x => x.email !== me)} max={5} size={22} />
       </div>
       {inv.kind === 'cancel' ? <span className="pill neutral">Встреча отменена</span>
         : advice.kind === 'decline' ? <span className="pill bad">{advice.text.split(' — ')[0]}</span>

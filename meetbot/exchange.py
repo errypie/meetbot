@@ -526,6 +526,16 @@ def _invite_dict(item) -> dict:
                    optional=_attendees(getattr(item, "optional_attendees", None)),
                    recurring=bool(getattr(item, "recurrence", None)),
                    categories=list(getattr(item, "categories", None) or []))
+    else:
+        # отмена: участников в письме нет, а время и место — если Exchange их прислал
+        start, end = getattr(item, "start", None), getattr(item, "end", None)
+        org = getattr(item, "organizer", None)
+        out.update(start=_utc_iso(start) if start else None, end=_utc_iso(end) if end else None,
+                   all_day=bool(getattr(item, "is_all_day", False)), location=getattr(item, "location", None) or "",
+                   organizer=_address(org) or out["sender"],
+                   organizer_name=(org.name if org else "") or out["sender_name"],
+                   my_response="", allow_new_time=False, required=[], optional=[], recurring=False,
+                   categories=list(getattr(item, "categories", None) or []))
     # ссылка на Jazz часто только в href HTML-письма, а текстовая версия её теряет
     out["online"] = links.find(out.get("location") or "", out["body"], _html_body(item))
     return out

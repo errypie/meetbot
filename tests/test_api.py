@@ -340,6 +340,14 @@ class Api(unittest.TestCase):
         detail = self.call("GET", "/api/event?id=" + urllib.request.quote(one["id"]))[1]
         self.assertEqual([p["name"] for p in detail["required"]], ["Морозов Павел"])  # в Exchange пришёл логин MorozovPA
 
+    def test_cancellation_has_every_field(self):
+        invites = self.call("GET", "/api/invites")[1]["invites"]
+        cancel = next(i for i in invites if i["kind"] == "cancel")
+        self.assertEqual((cancel["required"], cancel["optional"], cancel["start"]), ([], [], None))
+        self.assertEqual(cancel["organizer"], cancel["sender"])
+        status, data, _ = self.call("GET", "/api/invites/{}".format(cancel["id"]))
+        self.assertEqual((status, data["required"]), (200, []))
+
     def test_accept_without_reply(self):
         invites = self.call("GET", "/api/invites")[1]["invites"]
         inv = next(i for i in invites if "INC-4821" in i["subject"])

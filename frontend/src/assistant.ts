@@ -70,7 +70,7 @@ export function buildDirectory(invites: Invite[], extra: Person[], me: string): 
   }
   for (const i of invites) {
     put({ email: i.sender, name: i.sender_name })
-    ;[...i.required, ...i.optional].forEach(put)
+    ;[...(i.required ?? []), ...(i.optional ?? [])].forEach(put)
   }
   extra.forEach(put)
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'))

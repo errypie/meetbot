@@ -360,7 +360,7 @@ export default function App() {
     const s = inv.start ? Date.parse(inv.start) : now.getTime()
     const dur = inv.start && inv.end ? Math.round((Date.parse(inv.end) - s) / MIN) : 30
     openPlan({
-      people: [...inv.required, ...inv.optional].filter(p => p.email !== me.email && !p.email.startsWith('room-'))
+      people: [...(inv.required ?? []), ...(inv.optional ?? [])].filter(p => p.email !== me.email && !p.email.startsWith('room-'))
         .map(p => ({ email: p.email, name: p.name || p.email })),
       duration: dur, subject: inv.subject, from: new Date(Math.max(now.getTime(), startOfDay(new Date(s)).getTime())), days: 7,
       reply: { invite: inv, answer },
@@ -369,8 +369,8 @@ export default function App() {
   const reschedule = (ev: EventDetail) => {
     const dur = Math.max(15, Math.round((Date.parse(ev.end) - Date.parse(ev.start)) / MIN))
     openPlan({
-      people: ev.required.filter(p => p.email !== me.email).map(p => ({ email: p.email, name: p.name || p.email })),
-      optional: ev.optional.filter(p => p.email !== me.email).map(p => ({ email: p.email, name: p.name || p.email })),
+      people: (ev.required ?? []).filter(p => p.email !== me.email).map(p => ({ email: p.email, name: p.name || p.email })),
+      optional: (ev.optional ?? []).filter(p => p.email !== me.email).map(p => ({ email: p.email, name: p.name || p.email })),
       duration: dur, subject: ev.subject, from: new Date(Math.max(now.getTime(), startOfDay(new Date(ev.start)).getTime())), days: 7,
       reschedule: { id: ev.id!, recurring: ev.recurring, location: ev.location, body: ev.body },
     })

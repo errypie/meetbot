@@ -50,7 +50,7 @@ const groupOf = (r?: string) => (r === 'Accept' || r === 'Decline' || r === 'Ten
 export function PeopleBlock({ required, optional, rooms = [], organizer }: {
   required: Person[]; optional: Person[]; rooms?: Person[]; organizer?: Person | null
 }) {
-  const all = [...required.map(p => ({ p, opt: false })), ...optional.map(p => ({ p, opt: true }))]
+  const all = [...(required ?? []).map(p => ({ p, opt: false })), ...(optional ?? []).map(p => ({ p, opt: true }))]
   const counts: Record<string, number> = {}
   for (const { p } of all) counts[groupOf(p.response)] = (counts[groupOf(p.response)] ?? 0) + 1
   const short = all.length <= 6

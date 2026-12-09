@@ -69,6 +69,19 @@ def hint_for(source: str, message: Optional[str]) -> Optional[str]:
     return None
 
 
+def _invite_shape(inv: dict) -> dict:
+    """Все поля приглашения на месте. Отмены из Exchange (и записи прежних версий) приходят без участников."""
+    for key in ("required", "optional", "categories"):
+        if not isinstance(inv.get(key), list):
+            inv[key] = []
+    for key, default in (("start", None), ("end", None), ("all_day", False), ("location", ""),
+                         ("organizer", inv.get("sender") or ""), ("organizer_name", inv.get("sender_name") or ""),
+                         ("my_response", ""), ("allow_new_time", False), ("recurring", False)):
+        if inv.get(key) is None:
+            inv[key] = default
+    return inv
+
+
 def fetch_since(watermark: Optional[str], initial_days: int) -> datetime:
     if watermark:
         return parse_iso(watermark) - OVERLAP
@@ -609,7 +622,7 @@ class Worker:
 
     def invites(self, status: Optional[str] = None, kind: Optional[str] = None) -> List[dict]:
         """Приглашения из базы с пересечениями в моём календаре на текущий момент."""
-        items = [_with_link(i, i.get("body") or "") for i in self.db.invites(status, kind)]
+        items = [_with_link(_invite_shape(i), i.get("body") or "") for i in self.db.invites(status, kind)]
         self.with_names(items, "organizer", "organizer_name")
         self.with_names(items, "sender", "sender_name")
         requests = [i for i in items if i["kind"] == "request" and i.get("start")]
@@ -630,6 +643,7 @@ class Worker:
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
+        _invite_shape(inv)
         if inv.get("status") == "new":
             self.db.set_invite_status(iid, "seen")
             inv["status"] = "seen"
@@ -744,6 +758,7 @@ class Worker:
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
+        _invite_shape(inv)
         if inv["kind"] != "request":
             raise ValueError("Отвечать можно только на приглашение, не на отмену")
         if answer not in ANSWERS:
@@ -932,6 +947,7 @@ class Worker:
         inv = self.db.invite(iid)
         if inv is None:
             raise KeyError(iid)
+        _invite_shape(inv)
         if inv["kind"] != "cancel":  # иначе так можно было бы удалить из календаря встречу, на которую ещё не ответили
             raise ValueError("Удалить из календаря можно только отменённую встречу")
         if inv.get("calendar_id"):
