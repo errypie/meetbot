@@ -129,6 +129,53 @@ export interface Category {
   message: string
 }
 
+/** Встреча на странице категорий: куда попадает по черновику правил */
+export interface CategoryItem {
+  kind: 'invite' | 'event'
+  invite_id: number | null
+  event_id: string | null
+  subject: string
+  start: string
+  end: string
+  organizer: string
+  organizer_name: string
+  categories: string[]
+  answered: boolean | null
+  model_category: string | null
+  all_day?: boolean
+  mine?: boolean
+  /** номер категории в черновике, который забирает встречу */
+  category: number | null
+  why: string
+  /** категории ниже по списку, которым встреча тоже подходит */
+  also: { index: number; why: string }[]
+}
+export type RuleCounts = Record<'outlook' | 'organizers' | 'words', Record<string, number>>
+export interface CategoryPreview {
+  days: number
+  items: CategoryItem[]
+  counts: RuleCounts[]
+  outlook: { value: string; count: number }[]
+  organizers: { email: string; name: string; count: number }[]
+  variables: { name: string; title: string }[]
+}
+export interface CategoryTest {
+  kind: 'invite' | 'event'
+  subject: string
+  start: string
+  end: string
+  organizer_name: string
+  category: number | null
+  why: string
+  by: 'rules' | 'model' | 'none'
+  llm_prompt: string | null
+  llm_error: string
+  busy: boolean | null
+  conflicts: { subject: string; start: string; end: string }[]
+  decision: { answer: Answer; send: boolean; proposed: Slot | null; message: string; auto: boolean; reason: string } | null
+  auto_reply: boolean
+}
+
 export type Answer = 'accept' | 'tentative' | 'decline'
 export type FreeBusy = 'Free' | 'Tentative' | 'Busy' | 'OOF' | 'WorkingElsewhere'
 
@@ -349,6 +396,10 @@ export const api = {
   categories: () => req<{ categories: Category[] }>('GET', '/api/categories'),
   saveCategories: (categories: Category[]) => req<{ categories: Category[] }>('PUT', '/api/categories', { categories }),
   triage: () => req<{ updated: number; sent: number }>('POST', '/api/invites/triage'),
+  categoryPreview: (categories: Category[], days = 14) =>
+    req<CategoryPreview>('POST', '/api/categories/preview', { categories, days }),
+  categoryTest: (categories: Category[], target: { invite_id?: number; event_id?: string }, llm: boolean) =>
+    req<CategoryTest>('POST', '/api/categories/test', { categories, ...target, llm }),
   shared: (email: string, start: Date, end: Date) =>
     req<{ email: string; name: string; mode: 'full' | 'busy' | 'none'; error: string | null; denied?: string; events: CalEvent[] }>(
       'GET', `/api/calendars/shared${q({ email, start: start.toISOString(), end: end.toISOString() })}`),

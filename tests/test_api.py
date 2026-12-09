@@ -555,7 +555,10 @@ class CategoriesTest(unittest.TestCase):
 
     def test_auto_reply_switch_and_suggest_mode(self):
         w = self.worker
-        w.save_categories([{"name": "Инциденты", "words": ["INC-"], "when_free": "accept", "mode": "auto"}])
+        # тестовый календарь строится от сегодняшней даты: разбор может совпасть с другой встречей —
+        # поэтому категория принимает и когда время занято
+        w.save_categories([{"name": "Инциденты", "words": ["INC-"], "when_free": "accept", "when_busy": "accept_silent",
+                            "mode": "auto"}])
         w.db.save_settings({"auto_reply": False})
         w.poll_once()
         inc = next(i for i in w.db.invites() if "INC-" in i["subject"])
@@ -992,6 +995,63 @@ class ServeSession(unittest.TestCase):
         self.assertEqual(self.prompts[-1], "что было утром?")
         with self.assertRaises(SessionGone):
             self.client.session_say("dead", "привет")
+
+
+class CategoryEditor(unittest.TestCase):
+    """Страница категорий: живой предпросмотр черновика, проверка на встрече, переменные в комментарии."""
+    setUpClass = classmethod(Api.setUpClass.__func__)
+    tearDownClass = classmethod(Api.tearDownClass.__func__)
+    call = Api.call
+    OMEGA = {"name": "Омега", "color": "#00a3a3", "organizers": ["@omega.example.ru"], "when_free": "accept",
+             "when_busy": "decline", "mode": "suggest", "message": "{имя}, не смогу на «{тема}» ({когда}). {новое_время}"}
+
+    def test_render_and_unknown_variable(self):
+        item = {"subject": "Синк", "organizer_name": "Волкова Наталья Сергеевна", "start": "2026-12-10T07:00:00+00:00",
+                "end": "2026-12-10T07:30:00+00:00"}
+        text = cats.render("{имя}, не смогу на «{тема}» {когда}. {новое_время}", item)
+        self.assertTrue(text.startswith("Наталья, не смогу на «Синк» чт 10 декабря, "), text)
+        self.assertTrue(text.endswith("."), text)  # пустое {новое_время} не оставляет хвост из пробелов
+        self.assertEqual(cats.render("Без переменных", item), "Без переменных")
+        saved = self.call("GET", "/api/categories")[1]["categories"]
+        self.addCleanup(self.call, "PUT", "/api/categories", {"categories": saved})
+        status, data, _ = self.call("PUT", "/api/categories", {"categories": [dict(self.OMEGA, message="Привет, {кто}")]})
+        self.assertEqual(status, 400)
+        self.assertIn("{кто}", data["error"]["message"])
+        self.assertEqual(self.call("PUT", "/api/categories", {"categories": [self.OMEGA]})[0], 200)
+
+    def test_preview_of_unsaved_draft(self):
+        draft = [{"name": "", "words": ["завтрак"]}, {"name": "Неформальное", "words": ["Завтрак", "нет-такого-слова"]}]
+        status, data, _ = self.call("POST", "/api/categories/preview", {"categories": draft})
+        self.assertEqual(status, 200, data)
+        breakfast = next(it for it in data["items"] if "Завтрак" in it["subject"])
+        self.assertEqual((breakfast["category"], breakfast["why"]), (0, "в тексте «завтрак»"))
+        self.assertEqual(breakfast["also"], [{"index": 1, "why": "в тексте «Завтрак»"}])  # перехвачено категорией выше
+        self.assertEqual(data["counts"][1]["words"], {"Завтрак": 1})
+        self.assertNotIn(ME, [o["email"] for o in data["organizers"]])  # себя в подсказках организаторов нет
+        self.assertIn("имя", [v["name"] for v in data["variables"]])
+        self.assertNotIn("body", breakfast)
+        self.assertEqual(self.call("POST", "/api/categories/preview", {"categories": "x"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/categories/preview", {"categories": [], "days": 0})[0], 400)
+
+    def test_check_on_invite_and_event(self):
+        inv = next(i for i in self.call("GET", "/api/invites")[1]["invites"] if "Омегой" in i["subject"])
+        status, res, _ = self.call("POST", "/api/categories/test", {"categories": [self.OMEGA], "invite_id": inv["id"]})
+        self.assertEqual(status, 200, res)
+        self.assertEqual((res["category"], res["by"], res["busy"]), (0, "rules", True))  # совпадает со стендапом
+        self.assertTrue(res["conflicts"])
+        self.assertEqual(res["decision"]["answer"], "decline")
+        self.assertTrue(res["decision"]["message"].startswith("Наталья, не смогу на «{}»".format(inv["subject"])),
+                        res["decision"]["message"])
+        nothing = self.call("POST", "/api/categories/test", {"categories": [], "invite_id": inv["id"]})[1]
+        self.assertEqual((nothing["category"], nothing["by"], nothing["decision"]), (None, "none", None))
+        events = self.call("POST", "/api/categories/preview", {"categories": []})[1]["items"]
+        ev = next(it for it in events if it["kind"] == "event")
+        status, res, _ = self.call("POST", "/api/categories/test", {"categories": [{"name": "Все", "words": [ev["subject"]]}],
+                                                                     "event_id": ev["event_id"]})
+        self.assertEqual((status, res["kind"], res["category"]), (200, "event", 0))
+        self.assertEqual(self.call("POST", "/api/categories/test", {"categories": []})[0], 400)
+        self.assertEqual(self.call("POST", "/api/categories/test", {"categories": [], "invite_id": 99999})[0], 404)
+        self.assertEqual(self.call("POST", "/api/categories/test", {"categories": [], "invite_id": inv["id"], "llm": "да"})[0], 400)
 
 
 class DraftTime(unittest.TestCase):

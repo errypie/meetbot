@@ -7,7 +7,7 @@ import { MonthGrid, monthRange } from './components/MonthGrid'
 import { PlanSheet, type Draft, type PlanPreset } from './components/PlanSheet'
 import { SettingsSheet } from './components/Sheets'
 import { EventPanel } from './components/EventPanel'
-import { CategoriesPanel } from './components/CategoriesPanel'
+import { CategoriesPage } from './components/CategoriesPage'
 import { Sidebar, type Colleague } from './components/Sidebar'
 import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
@@ -17,7 +17,12 @@ import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, sta
 
 type View = 'day' | 'workweek' | 'week' | 'month'
 const views: [View, string][] = [['day', 'День'], ['workweek', '5 дней'], ['week', '7 дней'], ['month', 'Месяц']]
-const inAssistant = () => new URLSearchParams(location.search).has('assistant')
+type Section = 'calendar' | 'assistant' | 'categories'
+const sectionOf = (): Section => {
+  const q = new URLSearchParams(location.search)
+  return q.has('assistant') ? 'assistant' : q.has('categories') ? 'categories' : 'calendar'
+}
+const URLS: Record<Section, string> = { calendar: '/', assistant: '/?assistant', categories: '/?categories' }
 const errorText = (e: unknown) => e instanceof ApiError && e.hint ? e.message + ' · ' + e.hint : e instanceof Error ? e.message : String(e)
 
 const SOLO_EVENT = new URLSearchParams(location.search).get('event')  // встреча в отдельном окне
@@ -43,20 +48,23 @@ export default function App() {
   const [colleagues, setColleagues] = useState<Colleague[]>(() => load('meetbot.colleagues', []))
   const [shared, setShared] = useState<Record<string, CalEvent[]>>({})
   const [bankLayer, setBankLayer] = useState(() => load('meetbot.bank', true))
-  const [assistant, setAssistant] = useState(inAssistant)
-  const [visited, setVisited] = useState(inAssistant)
+  const [section, setSection] = useState<Section>(sectionOf)
+  const assistant = section === 'assistant'
+  // разделы остаются в памяти после первого открытия: черновики категорий не теряются при переходах
+  const [visited, setVisited] = useState(() => ({ assistant: sectionOf() === 'assistant', categories: sectionOf() === 'categories' }))
+  const [catsDirty, setCatsDirty] = useState(false)
   const [width, setWidth] = useState(window.innerWidth)
   const [left, setLeft] = useState<boolean | null>(null)
   const [right, setRight] = useState<boolean | null>(null)
   const [sync, setSync] = useState('')
   const dirty = useRef(false)
-  const navigate = useCallback((next: boolean) => {
-    if (next !== inAssistant()) history.pushState(null, '', next ? '/?assistant' : '/')
-    if (next) setVisited(true)
-    setAssistant(next)
+  const navigate = useCallback((next: Section) => {
+    if (next !== sectionOf()) history.pushState(null, '', URLS[next])
+    if (next !== 'calendar') setVisited(v => v[next] ? v : { ...v, [next]: true })
+    setSection(next)
   }, [])
   useEffect(() => {
-    const back = () => navigate(inAssistant())
+    const back = () => navigate(sectionOf())
     const resize = () => {
       setWidth(window.innerWidth)
     }
@@ -70,7 +78,6 @@ export default function App() {
   const [plan, setPlan] = useState<PlanPreset | null>(null)
   const [opened, setOpened] = useState<{ id: string; preview?: CalEvent } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [catsOpen, setCatsOpen] = useState(false)
   const layout = width < 760 ? 'mobile' : width < 1000 ? 'small' : width < 1320 ? 'medium' : 'large'
   useEffect(() => { setLeft(null); setRight(null) }, [layout])
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
@@ -130,14 +137,13 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [notice])
   const onError = useCallback((e: unknown) => setNotice({ text: errorText(e), error: true }), [])
-  const show = useCallback((what: 'plan' | 'event' | 'settings' | 'categories' | 'search' | 'none') => {
+  const show = useCallback((what: 'plan' | 'event' | 'settings' | 'search' | 'none') => {
     if (dirty.current && !window.confirm('Закрыть панель и потерять несохранённые изменения?')) return false
     dirty.current = false
     setNotice(null)
     setPlan(null)
     if (!SOLO_EVENT) setOpened(null)
     setSettingsOpen(what === 'settings')
-    setCatsOpen(what === 'categories')
     setSearchOpen(what === 'search')
     return true
   }, [])
@@ -249,7 +255,7 @@ export default function App() {
       if (SOLO_EVENT || !(e.metaKey || e.ctrlKey)) return
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault()
-        if (plan) navigate(false)
+        if (plan) navigate('calendar')
         else openPlan({ text: '' })
       }
       if (e.key.toLowerCase() === 'f') {
@@ -373,7 +379,7 @@ export default function App() {
     else setSync('Проверено в ' + hhmm(new Date()))
   }).catch(onError)
 
-  const editing = !!(plan || opened || settingsOpen || catsOpen || searchOpen)
+  const editing = !!(plan || opened || settingsOpen || searchOpen)
   const mobile = width < 760
   const inboxVisible = !editing && (right ?? width >= 1000)
   const sideVisible = !editing && (left ?? width >= 1320)
@@ -427,10 +433,8 @@ export default function App() {
           onChanged={m => { dirty.current = false; if (m) report(m); loadEvents(); loadInvites() }} />}
         {settingsOpen && <SettingsSheet health={health} density={density} onDensity={setDensity}
           onClose={closePanel} onError={onError}
-          onCategories={() => show('categories')}
+          onCategories={() => { if (show('none')) navigate('categories') }}
           onSaved={s => { dirty.current = false; setSettings(s); loadEvents(); loadHealth(); api.me().then(setMe).catch(() => {}) }} />}
-        {catsOpen && <CategoriesPanel autoReply={settings?.auto_reply ?? true} onClose={closePanel} onError={onError}
-          onDirty={() => { dirty.current = true }} onSaved={() => { dirty.current = false; loadEvents(); loadInvites() }} />}
   </>
 
   if (SOLO_EVENT) {
@@ -457,21 +461,23 @@ export default function App() {
       <header className="global-bar">
         <strong className="brand"><Spark size={21} />meetbot</strong>
         <nav className="mode-switch" aria-label="Раздел приложения">
-          <button aria-current={!assistant ? 'page' : undefined} onClick={() => navigate(false)}>Календарь</button>
-          <button aria-current={assistant ? 'page' : undefined} onClick={() => navigate(true)}><Spark />Ассистент</button>
+          <button aria-current={section === 'calendar' ? 'page' : undefined} onClick={() => navigate('calendar')}>Календарь</button>
+          <button aria-current={assistant ? 'page' : undefined} onClick={() => navigate('assistant')}><Spark />Ассистент</button>
+          <button aria-current={section === 'categories' ? 'page' : undefined} onClick={() => navigate('categories')}
+            title={catsDirty ? 'Категории — есть несохранённые правки' : 'Категории встреч: правила и ответы на приглашения'}>
+            Категории{catsDirty && <i className="nav-dirty" aria-label="есть несохранённые правки" />}</button>
         </nav>
         {(assistant || !inboxVisible) && width >= 1050 && reminder}
         <div className="global-actions">
           <button className="gear" title="Поиск встреч (⌘F)" aria-label="Поиск встреч" onClick={() => show('search')}><SearchIco size={19} /></button>
           <button className="btn primary create-event" aria-label="Создать событие" title="Создать событие (⌘K)"
             onClick={() => openPlan({ text: '' })}>+<span> Событие</span></button>
-          <button className="btn categories-entry" onClick={() => show('categories')}>Категории</button>
           <button className="gear settings-entry" aria-label="Настройки" title={'Настройки · ' + status}
             onClick={() => show('settings')}><Gear size={19} /><i className={'dot ' + (ex?.state === 'ok' ? 'ok' : 'warn')} /></button>
         </div>
       </header>
       {(assistant || !inboxVisible) && width < 1050 && reminder}
-      {visited && <div className="mode-content" hidden={!assistant}>
+      {visited.assistant && <div className="mode-content" hidden={!assistant}>
         {assistant && feedback}
         <div className="work assistant-work" style={{ '--side-w': sideW + 'px', '--insp-w': inspW + 'px' } as React.CSSProperties}>
           <AssistantPage active={assistant} me={me} health={health} invites={invites} events={events} onError={onError} onReport={report}
@@ -481,7 +487,15 @@ export default function App() {
           {assistant && panels}
         </div>
       </div>}
-      <div className="mode-content" hidden={assistant}>
+      {visited.categories && <div className="mode-content" hidden={section !== 'categories'}>
+        {section === 'categories' && feedback}
+        <div className="work cats-work">
+          <CategoriesPage active={section === 'categories'} autoReply={settings?.auto_reply ?? true} onError={onError} onReport={report}
+            onSaved={() => { loadEvents(); loadInvites() }} onDirty={setCatsDirty} />
+          {section === 'categories' && panels}
+        </div>
+      </div>}
+      <div className="mode-content" hidden={section !== 'calendar'}>
       <div className="calendar-tools">
         <button className="rail-toggle" aria-pressed={sideVisible} title="Мини-календарь и календари коллег" aria-label="Календари"
           onClick={toggleSide}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M7 3v14"/></svg></button>
@@ -552,7 +566,7 @@ export default function App() {
           onPropose={propose} onRespond={respond} onHide={hide} onRemoveCancelled={removeCancelled}
           onRefresh={refresh} onError={onError} onOpen={inv => inv.calendar_id && openEvent(inv.calendar_id)} />
 
-        {!assistant && panels}
+        {section === 'calendar' && panels}
       </div>
 
       </div>

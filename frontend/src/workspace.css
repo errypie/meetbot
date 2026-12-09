@@ -11,6 +11,9 @@
 .mode-switch button { display:flex; align-items:center; gap:5px; padding:6px 13px; border-radius:7px; color:var(--on-var); font-weight:550 }
 .mode-switch button:hover { color:var(--primary) }
 .mode-switch [aria-current] { background:white; color:var(--primary); box-shadow:0 1px 4px #172e5220 }
+.mode-switch .nav-dirty { width:6px; height:6px; border-radius:50%; background:var(--amber); margin-left:1px; align-self:flex-start; margin-top:2px }
+.cats-work { flex:1; min-height:0; display:flex }
+.cats-work > .cats-page { flex:1; min-width:0 }
 .global-actions { margin-left:auto }
 .global-actions .gear { flex:none; width:34px; height:34px }
 .settings-entry { position:relative }
@@ -62,8 +65,7 @@
 .work .p-foot button { max-width:100%; white-space:normal }
 @container (max-width:680px) {
   .panel .p-head, .panel .p-body, .panel .p-foot { padding-left:15px; padding-right:15px }
-  .panel .ep-grid, .panel .cats { grid-template-columns:minmax(0,1fr) }
-  .panel .cat-list { border:0; border-bottom:1px solid var(--line); padding-bottom:10px; flex-direction:row; flex-wrap:wrap }
+  .panel .ep-grid { grid-template-columns:minmax(0,1fr) }
   .panel .ask.big { width:100%; min-width:0 }
   .panel .ask.big span.kbd { display:none }
   .panel .form, .panel .settings-grid { grid-template-columns:repeat(auto-fit,minmax(145px,1fr)) }
@@ -83,7 +85,7 @@
   .global-bar,.calendar-tools { padding:0 9px; gap:4px }
   .mode-switch button { padding:7px 8px }
   .global-actions { gap:3px }
-  .categories-entry,.create-event span { display:none }
+  .create-event span { display:none }
   .global-actions .create-event { font-size:20px; line-height:20px; padding:5px 10px }
   .calendar-tools { flex-wrap:wrap; height:auto; padding-block:5px }
   .date-nav { flex:1; min-width:160px }

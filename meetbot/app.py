@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import assistant as assistant_mod
+from . import assistant as assistant_mod, categories as cats_mod
 from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
 from .exchange import CalendarError, NotFound
 from .llm import BACKENDS, LLMError
@@ -339,6 +339,33 @@ class Handler(BaseHTTPRequestHandler):
     @route("PUT", "/api/categories")
     def put_categories(self):
         self._json({"categories": self.worker.save_categories(self.body().get("categories"))})
+
+    @route("POST", "/api/categories/preview")
+    def categories_preview(self):
+        """Черновик категорий → какие встречи в каждую попадут и сколько находит каждое правило."""
+        b = self.body()
+        days = b.get("days", 14)
+        if type(days) is not int:
+            raise ValueError("days — целое число")
+        if not isinstance(b.get("categories"), list):
+            raise ValueError("categories — список")
+        self._json(dict(self.worker.category_preview(b["categories"], days),
+                        variables=[{"name": n, "title": t} for n, t in cats_mod.VARIABLES]))
+
+    @route("POST", "/api/categories/test")
+    def categories_test(self):
+        """Черновик категорий на одной встрече: куда попадёт и что ответит ассистент. Ничего не отправляет."""
+        b = self.body()
+        if not isinstance(b.get("categories"), list):
+            raise ValueError("categories — список")
+        invite_id, event_id = b.get("invite_id"), b.get("event_id")
+        if invite_id is not None and (type(invite_id) is not int or invite_id < 1):
+            raise ValueError("invite_id — номер приглашения")
+        if event_id is not None and (not isinstance(event_id, str) or not event_id.strip()):
+            raise ValueError("event_id — строка")
+        if not isinstance(b.get("llm", False), bool):
+            raise ValueError("llm — true или false")
+        self._json(self.worker.category_test(b["categories"], invite_id, event_id, b.get("llm", False)))
 
     @route("POST", "/api/invites/triage")
     def triage_all(self):

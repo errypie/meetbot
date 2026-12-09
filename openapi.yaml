@@ -235,6 +235,123 @@ paths:
                 properties:
                   categories: {type: array, items: {$ref: "#/components/schemas/Category"}}
         "400": {$ref: "#/components/responses/Error"}
+  /api/categories/preview:
+    post:
+      tags: [Категории]
+      summary: Что попадёт в категории черновика
+      description: |
+        Черновик категорий (даже несохранённый и с пустыми названиями) на встречах и приглашениях ближайших дней:
+        какая категория забирает каждую встречу, каким категориям ниже по списку она тоже подошла бы, сколько встреч
+        находит каждое правило каждой категории. Ещё — подсказки для правил: категории Outlook и организаторы из этих встреч.
+        Модель не вызывается.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [categories]
+              properties:
+                categories: {type: array, items: {$ref: "#/components/schemas/Category"}}
+                days: {type: integer, minimum: 1, maximum: 31, default: 14}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  days: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: {type: string, enum: [invite, event]}
+                        invite_id: {type: integer, nullable: true}
+                        event_id: {type: string, nullable: true}
+                        subject: {type: string}
+                        start: {type: string, format: date-time}
+                        end: {type: string, format: date-time}
+                        organizer: {type: string}
+                        organizer_name: {type: string}
+                        categories: {type: array, items: {type: string}, description: категории Outlook}
+                        answered: {type: boolean, nullable: true}
+                        model_category: {type: string, nullable: true, description: категория, которую выбрала модель при прошлом разборе}
+                        category: {type: integer, nullable: true, description: номер категории черновика, которая забирает встречу}
+                        why: {type: string}
+                        also:
+                          type: array
+                          items: {type: object, properties: {index: {type: integer}, why: {type: string}}}
+                  counts:
+                    type: array
+                    description: по категориям черновика — сколько встреч находит каждое значение правила (без учёта порядка)
+                    items:
+                      type: object
+                      properties:
+                        outlook: {type: object, additionalProperties: {type: integer}}
+                        organizers: {type: object, additionalProperties: {type: integer}}
+                        words: {type: object, additionalProperties: {type: integer}}
+                  outlook:
+                    type: array
+                    items: {type: object, properties: {value: {type: string}, count: {type: integer}}}
+                  organizers:
+                    type: array
+                    items: {type: object, properties: {email: {type: string}, name: {type: string}, count: {type: integer}}}
+                  variables:
+                    type: array
+                    items: {type: object, properties: {name: {type: string}, title: {type: string}}}
+        "400": {$ref: "#/components/responses/Error"}
+  /api/categories/test:
+    post:
+      tags: [Категории]
+      summary: Проверить черновик категорий на одной встрече
+      description: |
+        Куда попадёт приглашение (invite_id) или встреча из календаря (event_id), по какому правилу, свободно ли время
+        и что ответит ассистент — с текстом комментария после подстановки переменных. Ничего не отправляет.
+        llm=true — если правила не сработали, спросить модель, как при разборе нового приглашения.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [categories]
+              properties:
+                categories: {type: array, items: {$ref: "#/components/schemas/Category"}}
+                invite_id: {type: integer}
+                event_id: {type: string}
+                llm: {type: boolean, default: false}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: {type: string, enum: [invite, event]}
+                  category: {type: integer, nullable: true}
+                  why: {type: string}
+                  by: {type: string, enum: [rules, model, none]}
+                  llm_prompt: {type: string, nullable: true, description: что получит модель, если правила не сработали}
+                  llm_error: {type: string}
+                  busy: {type: boolean, nullable: true}
+                  conflicts: {type: array, items: {type: object}}
+                  decision:
+                    type: object
+                    nullable: true
+                    properties:
+                      answer: {type: string, enum: [accept, tentative, decline]}
+                      send: {type: boolean}
+                      proposed: {type: object, nullable: true}
+                      message: {type: string}
+                      auto: {type: boolean}
+                      reason: {type: string}
+                  auto_reply: {type: boolean}
+        "400": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /api/invites/triage:
     post:
       tags: [Категории]
@@ -724,7 +841,11 @@ components:
           enum: ["", tentative, decline, propose]
           description: "если накладывается на мою встречу; propose — отклонить и предложить ближайшее окно, когда свободны все"
         mode: {type: string, enum: [suggest, auto], description: "suggest — предлагает, отправляет человек; auto — отвечает сам"}
-        message: {type: string, description: комментарий организатору, когда время занято}
+        message:
+          type: string
+          description: |
+            Комментарий организатору, когда время занято. Переменные подставляются из приглашения:
+            `{организатор}`, `{имя}`, `{тема}`, `{когда}`, `{новое_время}`. С неизвестной переменной категории не сохраняются (400).
     Decision:
       type: object
       description: что сделать с приглашением по правилам категории

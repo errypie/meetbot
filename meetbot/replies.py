@@ -12,6 +12,7 @@ import re
 from datetime import date, datetime, time as dtime, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import categories as cats_mod
 from .exchange import CalendarError
 from .slots import conflicts, local_tz, parse_iso
 
@@ -276,8 +277,6 @@ def _item(worker, c: dict, answer: str, send: bool, comment: str, selected: bool
     else:
         choice = answer if send else {"decline": "decline_silent", "accept": "accept_silent"}.get(answer, answer)
         cat = cats.get((c.get("category") or "").lower())
-        # текст категории — только если он про этот же ответ («Предлагаю другое…» не к простому отказу)
-        message = comment or (cat["message"] if cat and cat.get("when_busy") == answer else "")
         if answer == "propose":
             if dec.get("proposed") and parse_iso(dec["proposed"]["start"]) > datetime.now(local_tz()):
                 proposed = dec["proposed"]
@@ -292,6 +291,9 @@ def _item(worker, c: dict, answer: str, send: bool, comment: str, selected: bool
                 choice = "decline"
                 note = ("другое время можно предложить только на приглашение из почты" if c["kind"] == "event"
                         else "общего свободного окна не нашлось — просто отклонить")
+        # текст категории — только если он про этот же ответ («Предлагаю другое…» не к простому отказу)
+        message = comment or (cats_mod.render(cat["message"], c, proposed)
+                              if cat and cat.get("when_busy") == choice else "")
         if not note and c["conflicts"]:
             note = "пересекается с «{}»".format(c["conflicts"][0].get("subject") or "занято")
     if proposed:

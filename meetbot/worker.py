@@ -278,6 +278,7 @@ class Worker:
 
     def save_categories(self, raw) -> List[dict]:
         cleaned = cats_mod.clean(raw)
+        cats_mod.check_vars(cleaned)
         self.db.set_state("categories", cleaned)
         self._invalidate_cache("events:", "event:", "invite_detail:")
         return cleaned
@@ -288,29 +289,10 @@ class Worker:
             inv = self.db.invite(iid)
             if inv is None or inv["kind"] != "request" or not inv.get("start"):
                 return inv
-            cats = self.categories()
-            cat, why = cats_mod.classify(cats, inv)
-            if cat is None:
-                prompt = cats_mod.llm_prompt(cats, inv)
-                if prompt:
-                    try:
-                        llm = LLMClient.from_settings(self.db.settings(), timeout=TRIAGE_LLM_TIMEOUT)
-                        cat = cats_mod.parse_llm(llm.complete(prompt), cats)
-                        why = "так решила модель" if cat else ""
-                    except Exception as e:  # noqa: BLE001 — без модели остаёмся без категории
-                        self.db.record_service_error("llm", "{}: {}".format(type(e).__name__, e))
-            decision, slot = None, None
-            if cat:
-                start, end = parse_iso(inv["start"]), parse_iso(inv["end"])
-                try:
-                    mine = self.events(start - timedelta(hours=1), end + timedelta(hours=1))
-                    busy = bool(conflicts(mine, start, end, [inv.get("calendar_id")]))
-                except CalendarError:
-                    busy = None
-                if busy and cat["when_busy"] == "propose":
-                    slot = self._common_slot(inv, end - start)
-                if busy is not None:
-                    decision = cats_mod.decide(cat, busy, slot, inv.get("allow_new_time") is not False)
+            cat, why, _prompt, error = self._categorize(inv, self.categories())
+            if error:
+                self.db.record_service_error("llm", error)
+            decision = self._decide(inv, cat)[0] if cat else None
             inv = self.db.update_invite(iid, inv["status"], {
                 "category": cat["name"] if cat else None, "category_color": cat["color"] if cat else None,
                 "category_reason": why or None, "decision": decision})
@@ -328,6 +310,107 @@ class Worker:
         except (CalendarError, ValueError) as e:
             return self.db.update_invite(iid, inv["status"], {"auto_error": str(e)[:500]})
         return out
+
+    def _categorize(self, item: dict, cats: List[dict], use_llm: bool = True):
+        """(категория, почему, промпт для модели, ошибка модели): сначала правила, потом модель."""
+        cat, why = cats_mod.classify(cats, item)
+        prompt = None if cat else cats_mod.llm_prompt(cats, item)
+        error = ""
+        if prompt and use_llm:
+            try:
+                llm = LLMClient.from_settings(self.db.settings(), timeout=TRIAGE_LLM_TIMEOUT)
+                cat = cats_mod.parse_llm(llm.complete(prompt), cats)
+                why = "так решила модель" if cat else ""
+            except Exception as e:  # noqa: BLE001 — без модели остаёмся без категории
+                error = "{}: {}".format(type(e).__name__, e)
+        return cat, why, prompt, error
+
+    def _decide(self, item: dict, cat: dict):
+        """(решение по правилам категории, с чем пересекается) для приглашения или встречи."""
+        start, end = parse_iso(item["start"]), parse_iso(item["end"])
+        try:
+            mine = self.events(start - timedelta(hours=1), end + timedelta(hours=1))
+            clash = conflicts(mine, start, end, [item.get("calendar_id") or item.get("id")])
+        except CalendarError:
+            return None, None
+        slot = self._common_slot(item, end - start) if clash and cat["when_busy"] == "propose" else None
+        return cats_mod.decide(cat, bool(clash), slot, item.get("allow_new_time") is not False, item), clash
+
+    def category_items(self, days: int = 14) -> List[dict]:
+        """Встречи и приглашения на ближайшие дни — на них страница категорий показывает, что куда попадёт."""
+        tz = datetime.now().astimezone().tzinfo
+        start = datetime.combine(datetime.now(tz).date(), datetime.min.time(), tz)
+        end = start + timedelta(days=days)
+        out, linked = [], set()
+        for inv in self.db.invites():
+            if inv["kind"] != "request" or not inv.get("start") or not start <= parse_iso(inv["start"]) < end:
+                continue
+            linked.add(inv.get("calendar_id"))
+            out.append({"kind": "invite", "invite_id": inv["id"], "event_id": inv.get("calendar_id"),
+                        "subject": inv.get("subject") or "", "start": inv["start"], "end": inv["end"],
+                        "organizer": inv.get("organizer") or "", "organizer_name": inv.get("organizer_name") or "",
+                        "categories": inv.get("categories") or [], "body": inv.get("body") or "",
+                        "answered": inv["status"] == "done",
+                        "model_category": inv.get("category") if inv.get("category_reason") == "так решила модель" else None})
+        for e in self.events(start, end):
+            if e.get("cancelled") or not e.get("id") or e["id"] in linked:
+                continue
+            out.append({"kind": "event", "invite_id": None, "event_id": e["id"], "subject": e.get("subject") or "",
+                        "start": e["start"], "end": e["end"], "organizer": e.get("organizer") or "",
+                        "organizer_name": e.get("organizer_name") or "", "categories": e.get("categories") or [],
+                        "body": e.get("body") or "", "answered": None, "model_category": None,
+                        "all_day": bool(e.get("all_day")), "mine": e.get("my_response") == "Organizer"})
+        return sorted(out, key=lambda x: x["start"])
+
+    def category_preview(self, raw, days: int = 14) -> dict:
+        """Что попадёт в каждую категорию черновика, сколько встреч находит каждое правило и подсказки."""
+        if not 1 <= days <= 31:
+            raise ValueError("Смотреть можно на 1–31 день вперёд")
+        cats = cats_mod.loose(raw)
+        items = self.category_items(days)
+        rows, counts = cats_mod.explain(cats, items)
+        outlook: Dict[str, int] = {}
+        organizers: Dict[str, dict] = {}
+        try:
+            me = self._call(lambda src: src.me()).lower()
+        except CalendarError:
+            me = ""
+        for it in items:
+            for c in it["categories"]:
+                outlook[c] = outlook.get(c, 0) + 1
+            org = it["organizer"].lower()
+            if org and org != me:
+                o = organizers.setdefault(org, {"email": org, "name": it["organizer_name"], "count": 0})
+                o["count"] += 1
+        for r in rows:
+            r.pop("body", None)
+        return {"days": days, "items": rows, "counts": counts,
+                "outlook": [{"value": k, "count": v} for k, v in sorted(outlook.items(), key=lambda x: (-x[1], x[0]))],
+                "organizers": sorted(organizers.values(), key=lambda o: (-o["count"], o["email"]))}
+
+    def category_test(self, raw, invite_id: Optional[int] = None, event_id: Optional[str] = None,
+                      use_llm: bool = False) -> dict:
+        """Проверка черновика категорий на одной встрече: куда попадёт, почему и что ответит ассистент."""
+        cats = cats_mod.loose(raw)
+        if invite_id is not None:
+            item = self.db.invite(invite_id)
+            if item is None or item["kind"] != "request" or not item.get("start"):
+                raise KeyError(invite_id)
+            kind = "invite"
+        elif event_id:
+            item = dict(self.event(event_id))
+            item.setdefault("calendar_id", event_id)
+            kind = "event"
+        else:
+            raise ValueError("Выберите встречу для проверки")
+        cat, why, prompt, error = self._categorize(item, cats, use_llm)
+        by = "rules" if cat and why != "так решила модель" else "model" if cat else "none"
+        decision, clash = self._decide(item, cat) if cat else (None, None)
+        return {"kind": kind, "subject": item.get("subject") or "", "start": item.get("start"), "end": item.get("end"),
+                "organizer_name": item.get("organizer_name") or item.get("organizer") or "",
+                "category": cats.index(cat) if cat else None, "why": why, "by": by, "llm_prompt": prompt,
+                "llm_error": error, "busy": None if clash is None else bool(clash), "conflicts": clash or [],
+                "decision": decision, "auto_reply": bool(self.db.settings().get("auto_reply", True))}
 
     def triage_all(self) -> dict:
         """Заново разобрать необработанные приглашения, например после правки категорий."""
