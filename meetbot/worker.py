@@ -4,10 +4,10 @@ from __future__ import annotations
 import re
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 
-from . import categories as cats_mod, html_view, links, workhours
+from . import categories as cats_mod, html_view, links, stats as stats_mod, workhours
 from .db import Database, now_iso
 from .exchange import CalendarError
 from .llm import LLMClient
@@ -667,6 +667,18 @@ class Worker:
         offset = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
         return dict(workhours.summary(workhours.from_settings(s, offset)), source="settings",
                     outlook_missing=s["work_hours_source"] == "outlook")
+
+    def my_work_schedule(self) -> dict:
+        """Моё рабочее время целиком (дни, часы, пояс) — из Outlook или из настроек meetbot."""
+        s = self.db.settings()
+        mine = self._my_work_hours(s)
+        if mine:
+            return mine
+        return workhours.from_settings(s, int(datetime.now().astimezone().utcoffset().total_seconds() // 60))
+
+    def stats(self, period: str, anchor: date) -> dict:
+        """Страница «Статистика»: встречи с другими людьми за неделю или месяц, сравнение и тренд."""
+        return stats_mod.dashboard(self, period, anchor, MAX_RANGE_DAYS)
 
     def respond(self, iid: int, answer: str, message: str = "", proposed_start: Optional[datetime] = None,
                 proposed_end: Optional[datetime] = None, by: str = "me", send: bool = True) -> dict:

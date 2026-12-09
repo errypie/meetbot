@@ -11,15 +11,15 @@ import mimetypes
 import os
 import re
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import assistant as assistant_mod, categories as cats_mod
+from . import assistant as assistant_mod, categories as cats_mod, stats as stats_mod
 from .db import DEFAULT_SETTINGS, SECRET_SETTINGS
 from .exchange import CalendarError, NotFound
 from .llm import BACKENDS, LLMError
-from .slots import parse_iso
+from .slots import local_tz, parse_iso
 from .worker import EMAIL_RE, Worker, hint_for
 
 MAX_BODY = 1024 * 1024
@@ -216,6 +216,18 @@ class Handler(BaseHTTPRequestHandler):
     def events(self):
         start, end = self.period(self.query())
         self._json({"start": _iso(start), "end": _iso(end), "events": self.worker.events(start, end)})
+
+    @route("GET", "/api/stats")
+    def stats(self):
+        q = self.query()
+        period = q.get("period") or "week"
+        if period not in stats_mod.PERIODS:
+            raise ApiError(400, "period: " + ", ".join(stats_mod.PERIODS), "invalid_period")
+        try:
+            anchor = date.fromisoformat(q["date"]) if q.get("date") else datetime.now(local_tz()).date()
+        except ValueError:
+            raise ApiError(400, "date — день в формате ГГГГ-ММ-ДД", "invalid_period")
+        self._json(self.worker.stats(period, anchor))
 
     @route("GET", "/api/events/search")
     def search_events(self):

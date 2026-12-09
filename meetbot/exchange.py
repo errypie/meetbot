@@ -33,7 +33,9 @@ class NotFound(CalendarError):
 class ExchangeCalendar:
     EVENT_FIELDS = ("subject", "start", "end", "is_all_day", "location", "organizer", "my_response_type",
                     "legacy_free_busy_status", "is_cancelled", "is_meeting", "type", "categories", "sensitivity",
-                    "reminder_is_set", "reminder_minutes_before_start")
+                    "reminder_is_set", "reminder_minutes_before_start", "required_attendees", "optional_attendees")
+    # участники — для статистики: записи, где я один, в ней не считаются. Поля сложные, но location, organizer
+    # и categories тоже сложные, так что exchangelib и без них дочитывает встречи через GetItem — запросов не больше
     INVITE_FIELDS = ("message_id", "subject", "sender", "datetime_received")
 
     def __init__(self, server: str, email: str, ca_bundle: str = ""):
@@ -63,7 +65,7 @@ class ExchangeCalendar:
     # --- свой календарь -------------------------------------------------------
     def events(self, start: datetime, end: datetime) -> List[dict]:
         view = self.account.calendar.view(start=_ews_utc(start), end=_ews_utc(end)).only(*self.EVENT_FIELDS)
-        return sorted((_event_dict(e) for e in view), key=lambda e: e["start"])
+        return sorted((_event_dict(e, self.email) for e in view), key=lambda e: e["start"])
 
     def bodies(self, ids: Sequence[str]) -> Dict[str, str]:
         """Только описания встреч (HTML или текст) по id — чтобы найти ссылку Jazz, когда в месте лишь слово «Jazz»."""
@@ -79,7 +81,7 @@ class ExchangeCalendar:
         item = self._fresh(event_id)
         if item is None:
             raise NotFound("Встреча не найдена: возможно, её удалили в Outlook")
-        out = _event_dict(item)
+        out = _event_dict(item, self.email)
         out.update(body=_text_body(item), body_html=_html_body(item), inline=_inline_images(item),
                    attachments=_attachments_meta(item),
                    required=_attendees(item.required_attendees),
@@ -335,7 +337,7 @@ class ExchangeCalendar:
         has_people = bool(list(required) or list(optional) or room)
         item.save(send_meeting_invitations=SEND_TO_ALL_AND_SAVE_COPY if has_people else SEND_TO_NONE)
         saved = self._fresh(item.id) or item
-        return _event_dict(saved)
+        return _event_dict(saved, self.email)
 
     def update_event(self, event_id: str, patch: dict, scope: str = "occurrence") -> dict:
         """Редактирование встречи или личного события в Exchange."""
@@ -397,7 +399,7 @@ class ExchangeCalendar:
         item.save(update_fields=update_fields or None,
                   send_meeting_invitations=SEND_TO_ALL_AND_SAVE_COPY if has_people else SEND_TO_NONE)
         saved = self._fresh(item.id) or item
-        return _event_dict(saved)
+        return _event_dict(saved, self.email)
 
     def delete_event(self, event_id: str, scope: str = "occurrence", message: str = "") -> dict:
         """Отмена встречи (если я организатор) или удаление события/отменённой встречи из календаря."""
@@ -426,7 +428,7 @@ class ExchangeCalendar:
 
 
 # --- преобразование элементов EWS ---------------------------------------------
-def _event_dict(e) -> dict:
+def _event_dict(e, me: str = "") -> dict:
     kind = e.type or "Single"
     end = e.end + timedelta(days=1) if e.is_all_day and not isinstance(e.end, datetime) else e.end
     rem_on = getattr(e, "reminder_is_set", None)
@@ -440,7 +442,22 @@ def _event_dict(e) -> dict:
             "recurring": kind in ("Occurrence", "Exception", "RecurringMaster"),
             "categories": list(e.categories or []),
             "private": (getattr(e, "sensitivity", "") or "") in ("Private", "Confidential"),
-            "reminder": reminder}
+            "reminder": reminder, "people_count": _people_count(e, me)}
+
+
+def _people_count(e, me: str) -> int:
+    """Сколько людей на встрече, кроме меня: участники и организатор. Встреча без участников (is_meeting
+    у Exchange ложно) — моя личная запись: обед, напоминание, блок на работу."""
+    if not e.is_meeting:
+        return 0
+    people = {(_address(a.mailbox) or a.mailbox.name or "").lower()
+              for a in list(getattr(e, "required_attendees", None) or []) + list(getattr(e, "optional_attendees", None) or [])
+              if a.mailbox}
+    if (e.my_response_type or "") != "Organizer" and e.organizer:
+        people.add((_address(e.organizer) or e.organizer.name or "").lower())
+    people.discard("")
+    people.discard(me.lower())
+    return len(people)
 
 
 def _ews_recurrence(spec: dict, start: datetime):

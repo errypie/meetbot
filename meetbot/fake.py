@@ -99,6 +99,17 @@ EXTRA_INVITES = [
 ]
 
 
+def _people_count(e: dict) -> int:
+    """Как у Exchange: участники и организатор, кроме меня; у встречи без участников — ноль."""
+    if not e.get("is_meeting"):
+        return 0
+    people = {p.lower() for p in e.get("_people", ()) or ()}
+    if e.get("my_response") != "Organizer":
+        people.add((e.get("organizer") or "").lower())
+    people -= {"", ME}
+    return len(people)
+
+
 def _seed(*parts) -> int:
     return int(hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:8], 16)
 
@@ -189,12 +200,12 @@ class FakeCalendar:
         return {"id": "fake-evt-" + eid, "subject": subject, "start": to_iso(s), "end": to_iso(e), "all_day": False,
                 "location": location, "organizer": org, "organizer_name": NAMES.get(org, "Мероприятия банка"),
                 "my_response": "Organizer" if mine else "Accept", "free_busy": fb, "cancelled": False,
-                "is_meeting": bool(people), "type": "Occurrence" if recurring else "Single", "recurring": recurring,
+                "is_meeting": bool(people) or not mine, "type": "Occurrence" if recurring else "Single", "recurring": recurring,
                 "categories": cats, "private": False, "reminder": 15,
                 "_people": [PEOPLE[i][0] for i in people]}
 
     def events(self, start: datetime, end: datetime) -> List[dict]:
-        return sorted(({k: v for k, v in e.items() if not k.startswith("_")}
+        return sorted((dict({k: v for k, v in e.items() if not k.startswith("_")}, people_count=_people_count(e))
                        for e in self._all_events(start, end)), key=lambda e: e["start"])
 
     def bodies(self, ids: Sequence[str]) -> Dict[str, str]:

@@ -5,7 +5,7 @@ import re
 from datetime import datetime, time as dtime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-from . import replies
+from . import replies, stats as stats_mod, workhours
 from .llm import LLMError, SessionGone, transcript
 from .slots import FREE_TYPES, is_busy, local_tz, parse_iso
 
@@ -235,6 +235,8 @@ def _free_windows(events: List[dict], day_start: datetime, ws_hm: str, we_hm: st
 
 
 def week_audit(worker, now: datetime) -> dict:
+    """Нагрузка рабочей недели для чата — тем же расчётом, что страница «Статистика»: только встречи
+    с другими людьми, фокус — окна от часа в рабочее время."""
     tz = local_tz()
     loc = now.astimezone(tz)
     monday = datetime.combine(loc.date() - timedelta(days=loc.weekday()), dtime(0, 0), tz)
@@ -243,32 +245,25 @@ def week_audit(worker, now: datetime) -> dict:
         evs = worker.events(monday, friday_end)
     except Exception:  # noqa: BLE001
         evs = []
-    meetings = [e for e in evs if not e.get("cancelled") and not e.get("all_day") and is_busy(e)]
-    total_min = 0
+    try:
+        wh = worker.my_work_schedule()
+    except Exception:  # noqa: BLE001
+        wh = workhours.from_settings(worker.db.settings(), int(loc.utcoffset().total_seconds() // 60))
+    res = stats_mod.summarize(evs, monday, friday_end, wh, now)
+    t = res["totals"]
     by_day = [0] * 5
-    recurring = 0
-    bank = 0
-    for e in meetings:
-        s, en = parse_iso(e["start"]).astimezone(tz), parse_iso(e["end"]).astimezone(tz)
-        dur = max(0, int((en - s).total_seconds() // 60))
-        total_min += dur
-        wd = s.weekday()
-        if 0 <= wd < 5:
-            by_day[wd] += dur
-        if e.get("recurring"):
-            recurring += 1
-        if "Общебанковское" in (e.get("categories") or []):
-            bank += 1
-    work_total_min = 5 * 9 * 60
-    focus_min = max(0, work_total_min - total_min)
+    for d in res["days"]:
+        if d["weekday"] < 5:
+            by_day[d["weekday"]] = d["minutes"]
     busiest_idx = max(range(5), key=lambda i: by_day[i]) if any(by_day) else 0
+    solo = next((x["count"] for x in res["excluded"] if x["reason"] == "solo"), 0)
     return {
-        "meetings_count": len(meetings),
-        "total_hours": round(total_min / 60.0, 1),
-        "focus_hours": round(focus_min / 60.0, 1),
-        "load_pct": min(100, round(total_min * 100 / max(1, work_total_min))),
-        "recurring_count": recurring,
-        "bank_count": bank,
+        "meetings_count": t["count"],
+        "total_hours": round(t["minutes"] / 60.0, 1),
+        "focus_hours": round(t["focus_minutes"] / 60.0, 1),
+        "load_pct": min(100, t["load_pct"] or 0),
+        "recurring_count": sum(1 for m in res["meetings"] if m["recurring"]),
+        "solo_count": solo,
         "busiest_day": WD_NOM[busiest_idx],
         "busiest_hours": round(by_day[busiest_idx] / 60.0, 1),
         "by_day": [{"day": WD_SHORT[i], "hours": round(by_day[i] / 60.0, 1)} for i in range(5)],
@@ -812,19 +807,20 @@ def handle_chat(worker, text: str, mentions: List[dict] = ()) -> dict:
     if AUDIT_RE.search(clean):
         stats = week_audit(worker, now)
         advice = (
-            "Нагрузка высокая ({}% рабочего времени). Рекомендую забронировать 1–2 защитных блока фокус-времени."
-            if stats["load_pct"] >= 50
-            else "Баланс встреч комфортный ({}% рабочего времени) — остаётся {} ч на спокойную работу.".format(
-                stats["load_pct"], stats["focus_hours"])
-        )
+            "Нагрузка высокая ({}% рабочего времени), окон от часа — {} ч. Рекомендую забронировать 1–2 защитных "
+            "блока фокус-времени." if stats["load_pct"] >= 50
+            else "Баланс встреч комфортный ({}% рабочего времени) — окон от часа на спокойную работу {} ч."
+        ).format(stats["load_pct"], stats["focus_hours"])
+        solo = (" Записи, где вы один (обед, напоминания), не считались: {}.".format(stats["solo_count"])
+                if stats.get("solo_count") else "")
         reply_text = (
-            "Аудит текущей рабочей недели: всего {} {} ({} ч), из них {} регулярных. "
-            "Самый плотный день — {} ({} ч). {}"
+            "Аудит текущей рабочей недели: всего {} {} с другими людьми ({} ч), из них {} регулярных. "
+            "Самый плотный день — {} ({} ч). {}{} Подробнее — на странице «Статистика»."
         ).format(
             stats["meetings_count"],
             _plural(stats["meetings_count"], "встреча", "встречи", "встреч"),
             stats["total_hours"], stats["recurring_count"],
-            stats["busiest_day"].lower(), stats["busiest_hours"], advice,
+            stats["busiest_day"].lower(), stats["busiest_hours"], advice, solo,
         )
         bot_msg = worker.db.add_chat_message("assistant", "audit", reply_text, stats)
         return {"user": user_msg, "reply": bot_msg}

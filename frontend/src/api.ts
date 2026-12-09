@@ -299,7 +299,73 @@ export interface WeekStats {
   total_hours: number
   focus_hours: number
   load_pct: number
+  /** записи, где я один (обед, напоминания): в нагрузку не входят */
+  solo_count?: number
   by_day: { day: string; hours: number }[]
+}
+export interface StatsTotals {
+  count: number
+  minutes: number
+  /** рабочее время периода (без дней отпуска) */
+  work_minutes: number
+  load_pct: number | null
+  /** окна от часа в рабочее время без встреч */
+  focus_minutes: number
+  avg_minutes: number
+  back_to_back?: number
+  overlaps?: number
+  outside_minutes?: number
+  days_off?: number
+  upcoming_minutes?: number
+  recurring_minutes?: number
+  organized_minutes?: number
+  organized_count?: number
+}
+export interface StatsCategory { name: string | null; color: string | null; count: number; minutes: number; share_pct: number; prev_minutes: number }
+export interface StatsDay { date: string; weekday: number; count: number; minutes: number; work_minutes: number; off: boolean; categories: Record<string, number> }
+export interface StatsPart { key: string; count: number; minutes: number }
+export interface StatsMeeting {
+  id: string | null
+  subject: string
+  start: string
+  end: string
+  minutes: number
+  category: string | null
+  color: string | null
+  organizer: string
+  organizer_name: string
+  mine: boolean
+  /** сколько людей кроме меня; null — неизвестно */
+  people: number | null
+  online: boolean
+  recurring: boolean
+  response: 'organizer' | 'accepted' | 'tentative' | 'none'
+  size: string
+  format: 'online' | 'room' | 'none'
+}
+export type StatsReason = 'solo' | 'all_day' | 'free' | 'cancelled' | 'declined'
+export interface StatsDashboard {
+  period: 'week' | 'month'
+  start: string
+  end: string
+  today: string
+  prev: { start: string; end: string; totals: StatsTotals }
+  totals: Required<StatsTotals>
+  categories: StatsCategory[]
+  days: StatsDay[]
+  heatmap: { hours: number[]; rows: { weekday: number; cells: { minutes: number; count: number }[] }[] }
+  organizers: { email: string; name: string; count: number; minutes: number }[]
+  organizers_more: number
+  series: { subject: string; organizer_name: string; mine: boolean; category: string | null; color: string | null; count: number; minutes: number; people: number }[]
+  series_more: number
+  sizes: StatsPart[]
+  formats: StatsPart[]
+  responses: StatsPart[]
+  excluded: { reason: StatsReason; count: number; minutes: number; examples: { subject: string; count: number }[] }[]
+  meetings: StatsMeeting[]
+  trend: { start: string; count: number; minutes: number; focus_minutes: number; load_pct: number | null; in_period: boolean; future: boolean }[]
+  work: { start: string; end: string; days: number[] }
+  rules: { focus_min: number; gap_min: number; break_min: number }
 }
 /** Ответ на встречу из карточки «Ответить на встречи»: *_silent — без письма организатору, propose — с другим временем */
 export type ReplyChoice = 'decline' | 'decline_silent' | 'propose' | 'tentative' | 'accept' | 'accept_silent'
@@ -393,6 +459,7 @@ export const api = {
     req<{ deleted: boolean; cancelled?: boolean }>('DELETE', `/api/event${q({ id, scope, message: message || undefined })}`),
   respondEvent: (p: { id: string; answer: Answer; message?: string; proposed_start?: string; proposed_end?: string; send?: boolean; scope?: 'occurrence' | 'series' }) =>
     req<{ id: string; my_response: string; sent: boolean }>('POST', '/api/event/respond', p),
+  stats: (period: 'week' | 'month', date?: string) => req<StatsDashboard>('GET', `/api/stats${q({ period, date })}`),
   categories: () => req<{ categories: Category[] }>('GET', '/api/categories'),
   saveCategories: (categories: Category[]) => req<{ categories: Category[] }>('PUT', '/api/categories', { categories }),
   triage: () => req<{ updated: number; sent: number }>('POST', '/api/invites/triage'),

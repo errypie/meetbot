@@ -8,6 +8,7 @@ import { PlanSheet, type Draft, type PlanPreset } from './components/PlanSheet'
 import { SettingsSheet } from './components/Sheets'
 import { EventPanel } from './components/EventPanel'
 import { CategoriesPage } from './components/CategoriesPage'
+import { StatsPage } from './components/StatsPage'
 import { Sidebar, type Colleague } from './components/Sidebar'
 import { Invites } from './components/Invites'
 import { WeekGrid, type Overlay } from './components/WeekGrid'
@@ -18,12 +19,12 @@ import { MIN, addDays, hhmm, longDay, parseHM, periodTitle, range, shortDay, sta
 
 type View = 'day' | 'workweek' | 'week' | 'month'
 const views: [View, string][] = [['day', 'День'], ['workweek', '5 дней'], ['week', '7 дней'], ['month', 'Месяц']]
-type Section = 'calendar' | 'assistant' | 'categories'
+type Section = 'calendar' | 'assistant' | 'categories' | 'stats'
 const sectionOf = (): Section => {
   const q = new URLSearchParams(location.search)
-  return q.has('assistant') ? 'assistant' : q.has('categories') ? 'categories' : 'calendar'
+  return q.has('assistant') ? 'assistant' : q.has('categories') ? 'categories' : q.has('stats') ? 'stats' : 'calendar'
 }
-const URLS: Record<Section, string> = { calendar: '/', assistant: '/?assistant', categories: '/?categories' }
+const URLS: Record<Section, string> = { calendar: '/', assistant: '/?assistant', categories: '/?categories', stats: '/?stats' }
 const errorText = (e: unknown) => e instanceof ApiError && e.hint ? e.message + ' · ' + e.hint : e instanceof Error ? e.message : String(e)
 
 const SOLO_EVENT = new URLSearchParams(location.search).get('event')  // встреча в отдельном окне
@@ -52,7 +53,7 @@ export default function App() {
   const [section, setSection] = useState<Section>(sectionOf)
   const assistant = section === 'assistant'
   // разделы остаются в памяти после первого открытия: черновики категорий не теряются при переходах
-  const [visited, setVisited] = useState(() => ({ assistant: sectionOf() === 'assistant', categories: sectionOf() === 'categories' }))
+  const [visited, setVisited] = useState(() => ({ assistant: sectionOf() === 'assistant', categories: sectionOf() === 'categories', stats: sectionOf() === 'stats' }))
   const [catsDirty, setCatsDirty] = useState(false)
   const [width, setWidth] = useState(window.innerWidth)
   const [left, setLeft] = useState<boolean | null>(null)
@@ -467,6 +468,8 @@ export default function App() {
           <button aria-current={section === 'categories' ? 'page' : undefined} onClick={() => navigate('categories')}
             title={catsDirty ? 'Категории — есть несохранённые правки' : 'Категории встреч: правила и ответы на приглашения'}>
             Категории{catsDirty && <i className="nav-dirty" aria-label="есть несохранённые правки" />}</button>
+          <button aria-current={section === 'stats' ? 'page' : undefined} onClick={() => navigate('stats')}
+            title="Статистика встреч: время, категории, дни, люди">Статистика</button>
         </nav>
         {(assistant || !inboxVisible) && width >= 1050 && reminder}
         <div className="global-actions">
@@ -484,7 +487,8 @@ export default function App() {
           <AssistantPage active={assistant} me={me} health={health} invites={invites} events={events} onError={onError} onReport={report}
             onRespond={respond} onPropose={propose} onPlan={openPlan} onHide={hide} onRemoveCancelled={removeCancelled}
             onOpenEvent={openEvent} selected={opened?.id ?? null} onChanged={changed}
-            resizing={resizing} onResize={setResizing} onResetSize={w => w === 'side' ? setSideW(236) : setInspW(348)} />
+            resizing={resizing} onResize={setResizing} onResetSize={w => w === 'side' ? setSideW(236) : setInspW(348)}
+            onOpenStats={() => navigate('stats')} />
           {assistant && panels}
         </div>
       </div>}
@@ -494,6 +498,13 @@ export default function App() {
           <CategoriesPage active={section === 'categories'} autoReply={settings?.auto_reply ?? true} onError={onError} onReport={report}
             onSaved={() => { loadEvents(); loadInvites() }} onDirty={setCatsDirty} />
           {section === 'categories' && panels}
+        </div>
+      </div>}
+      {visited.stats && <div className="mode-content" hidden={section !== 'stats'}>
+        {section === 'stats' && feedback}
+        <div className="work stats-work">
+          <StatsPage active={section === 'stats'} onError={onError} onOpenEvent={id => openEvent(id)} />
+          {section === 'stats' && panels}
         </div>
       </div>}
       <div className="mode-content" hidden={section !== 'calendar'}>

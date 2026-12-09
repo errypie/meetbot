@@ -14,6 +14,8 @@
 .mode-switch .nav-dirty { width:6px; height:6px; border-radius:50%; background:var(--amber); margin-left:1px; align-self:flex-start; margin-top:2px }
 .cats-work { flex:1; min-height:0; display:flex }
 .cats-work > .cats-page { flex:1; min-width:0 }
+.stats-work { flex:1; min-height:0; display:flex }
+.stats-work > .stats-page { flex:1; min-width:0 }
 .global-actions { margin-left:auto }
 .global-actions .gear { flex:none; width:34px; height:34px }
 .settings-entry { position:relative }

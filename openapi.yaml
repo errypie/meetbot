@@ -19,6 +19,7 @@ tags:
   - name: Планирование
   - name: Модель
   - name: Категории
+  - name: Статистика
 paths:
   /api/health:
     get:
@@ -80,6 +81,125 @@ paths:
                   message: {type: string}
         "502": {$ref: "#/components/responses/Error"}
 
+  /api/stats:
+    get:
+      tags: [Статистика]
+      summary: Статистика встреч за неделю или месяц
+      description: |
+        Только встречи с другими людьми: не отменённые и не отклонённые, не на весь день, со статусом «Занят» или
+        «Под вопросом». Записи, где я один (обед, напоминания, блоки на работу), и остальное неучтённое — в `excluded`
+        с причиной. Сравнение — с предыдущей такой же неделей или месяцем, тренд — за 8 недель до конца периода.
+        Фокус-время — окна от `rules.focus_min` минут в рабочее время (из Outlook или настроек) без встреч; мои записи
+        «Свободен» от `rules.break_min` минут (обед) — перерыв. Дни отпуска на весь день из рабочего времени вычитаются.
+      parameters:
+        - {name: period, in: query, schema: {type: string, enum: [week, month], default: week}}
+        - {name: date, in: query, description: любой день периода, по умолчанию сегодня, schema: {type: string, format: date}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  period: {type: string, enum: [week, month]}
+                  start: {type: string, format: date}
+                  end: {type: string, format: date, description: последний день периода}
+                  today: {type: string, format: date}
+                  totals: {$ref: "#/components/schemas/StatsTotals"}
+                  prev:
+                    type: object
+                    properties:
+                      start: {type: string, format: date}
+                      end: {type: string, format: date}
+                      totals: {$ref: "#/components/schemas/StatsTotals"}
+                  categories:
+                    type: array
+                    description: по убыванию времени, «без категории» (name null) — последней
+                    items:
+                      type: object
+                      properties:
+                        name: {type: string, nullable: true}
+                        color: {type: string, nullable: true}
+                        count: {type: integer}
+                        minutes: {type: integer}
+                        share_pct: {type: integer}
+                        prev_minutes: {type: integer}
+                  days:
+                    type: array
+                    description: рабочие дни периода и дни, когда были встречи
+                    items:
+                      type: object
+                      properties:
+                        date: {type: string, format: date}
+                        weekday: {type: integer, description: 0 — понедельник}
+                        count: {type: integer}
+                        minutes: {type: integer}
+                        work_minutes: {type: integer}
+                        off: {type: boolean, description: отпуск на весь день}
+                        categories: {type: object, additionalProperties: {type: integer}, description: 'минуты по категориям, "" — без категории'}
+                  heatmap:
+                    type: object
+                    properties:
+                      hours: {type: array, items: {type: integer}}
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            weekday: {type: integer}
+                            cells: {type: array, items: {type: object, properties: {minutes: {type: integer}, count: {type: integer}}}}
+                  organizers:
+                    type: array
+                    description: до 8 организаторов, кроме меня
+                    items: {type: object, properties: {email: {type: string}, name: {type: string}, count: {type: integer}, minutes: {type: integer}}}
+                  organizers_more: {type: integer}
+                  series:
+                    type: array
+                    description: до 8 регулярных серий (тема + организатор)
+                    items:
+                      type: object
+                      properties:
+                        subject: {type: string}
+                        organizer_name: {type: string}
+                        mine: {type: boolean}
+                        category: {type: string, nullable: true}
+                        count: {type: integer}
+                        minutes: {type: integer}
+                        people: {type: integer, description: больше всего людей на встрече серии, вместе со мной}
+                  series_more: {type: integer}
+                  sizes: {type: array, items: {$ref: "#/components/schemas/StatsPart"}, description: "1:1, 3–5, 6–10, 11+, ? — по числу людей"}
+                  formats: {type: array, items: {$ref: "#/components/schemas/StatsPart"}, description: online, room, none}
+                  responses: {type: array, items: {$ref: "#/components/schemas/StatsPart"}, description: organizer, accepted, tentative, none}
+                  excluded:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        reason: {type: string, enum: [solo, all_day, free, cancelled, declined]}
+                        count: {type: integer}
+                        minutes: {type: integer}
+                        examples: {type: array, items: {type: object, properties: {subject: {type: string}, count: {type: integer}}}}
+                  meetings:
+                    type: array
+                    description: учтённые встречи периода — для списка и отбора по графикам
+                    items: {type: object}
+                  trend:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        start: {type: string, format: date}
+                        count: {type: integer}
+                        minutes: {type: integer}
+                        focus_minutes: {type: integer}
+                        load_pct: {type: integer, nullable: true}
+                        in_period: {type: boolean}
+                        future: {type: boolean}
+                  work: {type: object, properties: {start: {type: string}, end: {type: string}, days: {type: array, items: {type: integer}}}}
+                  rules: {type: object, properties: {focus_min: {type: integer}, gap_min: {type: integer}, break_min: {type: integer}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /api/events:
     get:
       tags: [Календарь]
@@ -783,6 +903,29 @@ components:
         email: {type: string}
         name: {type: string}
         response: {type: string, description: "Accept, Decline, Tentative, Unknown, NoResponseReceived, Organizer или пусто"}
+    StatsTotals:
+      type: object
+      properties:
+        count: {type: integer}
+        minutes: {type: integer}
+        work_minutes: {type: integer}
+        load_pct: {type: integer, nullable: true}
+        focus_minutes: {type: integer}
+        avg_minutes: {type: integer}
+        back_to_back: {type: integer, description: следующая встреча меньше чем через rules.gap_min минут}
+        overlaps: {type: integer}
+        outside_minutes: {type: integer}
+        days_off: {type: integer}
+        upcoming_minutes: {type: integer}
+        recurring_minutes: {type: integer}
+        organized_minutes: {type: integer}
+        organized_count: {type: integer}
+    StatsPart:
+      type: object
+      properties:
+        key: {type: string}
+        count: {type: integer}
+        minutes: {type: integer}
     Event:
       type: object
       properties:
@@ -798,6 +941,7 @@ components:
         free_busy: {type: string, description: "Free, Tentative, Busy, OOF, WorkingElsewhere"}
         cancelled: {type: boolean}
         is_meeting: {type: boolean, description: есть участники}
+        people_count: {type: integer, description: 'сколько людей на встрече, кроме меня (участники и организатор); 0 — личная запись'}
         type: {type: string, description: "Single, Occurrence, Exception, RecurringMaster"}
         recurring: {type: boolean}
         categories: {type: array, items: {type: string}, description: "категории Outlook; «Общебанковское» — мероприятие банка"}

@@ -1,0 +1,192 @@
+/* Страница «Статистика»: фильтр периода сверху, плитки, графики слева, список встреч справа */
+.stats-page { flex: 1; min-height: 0; overflow-y: auto; background: var(--surface); position: relative }
+.st-top { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 20px; background: var(--lowest); border-bottom: 1px solid var(--line) }
+.st-top h1 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; margin-right: 10px }
+.st-top .seg button { padding: 4px 14px }
+.st-period { font-size: 15px; font-weight: 600; margin: 0 6px; white-space: nowrap }
+.st-loading { margin-left: auto; color: var(--outline) }
+.st-first { padding: 60px 0; display: flex; justify-content: center }
+.st-error { margin: 12px 20px 0; padding: 10px 14px; border-radius: 10px; background: var(--err-c); color: var(--on-err-c); display: flex; gap: 10px; align-items: center; flex-wrap: wrap }
+
+.st-scope { margin: 12px 20px 0; display: flex; gap: 6px 16px; align-items: baseline; flex-wrap: wrap; font-size: 12.5px; color: var(--on-var) }
+.st-scope > span { flex: 1; min-width: 280px }
+.st-scope b { color: var(--on); font-weight: 600 }
+.st-scope details { position: relative }
+.st-scope summary { cursor: pointer; color: var(--primary-c); font-weight: 500; list-style: none; white-space: nowrap }
+.st-scope summary::-webkit-details-marker { display: none }
+.st-scope summary::after { content: " ▾"; font-size: 10px }
+.st-scope details[open] summary::after { content: " ▴" }
+.st-scope details ul { position: absolute; right: 0; top: 22px; z-index: 4; width: min(460px, 86vw); margin: 0; padding: 12px 14px 12px 28px;
+  background: var(--lowest); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(20, 30, 60, .14);
+  display: flex; flex-direction: column; gap: 6px; color: var(--on-var); line-height: 1.45 }
+
+.st-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: 16px; padding: 14px 20px 28px; align-items: start; transition: opacity .2s }
+.st-layout.stale { opacity: .55 }
+.st-main { display: flex; flex-direction: column; gap: 16px; min-width: 0 }
+.st-row { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px }
+.st-row > .st-card.trend { min-width: 0 }
+
+/* плитки */
+.st-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px }
+.st-tile { background: var(--lowest); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0 }
+.st-tile.hero { grid-row: span 2; padding: 16px 18px; gap: 6px }
+.st-label { font-size: 12px; color: var(--on-var); font-weight: 500 }
+.st-tile strong { font-size: 24px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15 }
+.st-tile.hero strong { font-size: 48px; letter-spacing: -.035em; line-height: 1.05; margin: 4px 0 6px; white-space: nowrap }
+.st-tile.hero strong small { font-size: 22px; font-weight: 600; letter-spacing: -.01em; color: var(--on-var) }
+.st-sub { font-size: 12px; color: var(--outline) }
+.st-sub b { color: var(--on); font-weight: 600 }
+.st-meter { height: 8px; border-radius: 4px; background: var(--primary-fixed); overflow: hidden }
+.st-meter i { display: block; height: 100%; border-radius: 4px; background: var(--primary-c) }
+.st-meter i.warm { background: #fbb315 }
+.st-meter i.hot { background: #dc3c3d }
+.st-delta { font-size: 12px; color: var(--on-var); font-weight: 500 }
+.st-delta.good { color: var(--on-green) }
+.st-delta.bad { color: var(--amber) }
+.st-tile .st-delta { margin-top: auto; padding-top: 4px }
+
+/* карточки */
+.st-card { background: var(--lowest); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 16px; min-width: 0 }
+.st-card > header { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px }
+.st-card > header > div { flex: 1; min-width: 0 }
+.st-card h2 { font-size: 14.5px; font-weight: 650; letter-spacing: -.01em }
+.st-card > header p { font-size: 12px; color: var(--outline); margin-top: 2px }
+.st-toggle { font-size: 12px; color: var(--primary-c); font-weight: 500; padding: 3px 8px; border-radius: 6px; white-space: nowrap }
+.st-toggle:hover { background: var(--low) }
+.st-nothing { text-align: center; padding: 40px 16px }
+.st-nothing p { color: var(--outline); margin-top: 6px }
+.st-note { font-size: 12px; color: var(--outline); margin-top: 10px }
+
+.st-table-wrap { overflow-x: auto }
+.st-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums }
+.st-table th, .st-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap }
+.st-table th { font-weight: 600; color: var(--on-var); font-size: 12px }
+.st-table td:not(:first-child), .st-table th:not(:first-child) { text-align: right }
+
+/* ранжированные полосы */
+.st-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none }
+.st-rank { list-style: none; display: flex; flex-direction: column; gap: 2px }
+.st-rank button { width: 100%; display: grid; grid-template-columns: minmax(110px, 1.3fr) minmax(40px, 1fr) auto; align-items: center; gap: 12px;
+  padding: 7px 8px; border-radius: 10px; text-align: left }
+.st-rank button:hover, .st-rank button:focus-visible { background: var(--low) }
+.st-rank button.on { background: rgba(216, 226, 255, .6) }
+.st-rank-name { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.st-rank-name > span { min-width: 0 }
+.st-rank-name b { display: block; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.st-rank-name small { display: block; font-size: 11.5px; color: var(--outline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.st-track { height: 10px; position: relative }
+.st-track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 0 4px 4px 0 }
+.st-rank-val { display: flex; flex-direction: column; align-items: flex-end; min-width: 74px }
+.st-rank-val b { font-weight: 600; white-space: nowrap }
+.st-rank-val .st-delta { font-size: 11px; white-space: nowrap }
+
+/* столбики: по дням и тренд */
+.st-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--on-var); margin-bottom: 10px }
+.st-legend li { display: flex; align-items: center; gap: 6px }
+.st-legend i { width: 10px; height: 10px; border-radius: 3px }
+.st-plot { position: relative; height: 200px; margin-left: 34px }
+.st-plot.small { height: 150px }
+.st-gridline { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line) }
+.st-gridline span { position: absolute; right: calc(100% + 6px); top: -7px; font-size: 10.5px; color: var(--outline); white-space: nowrap; font-variant-numeric: tabular-nums }
+.st-ref { position: absolute; left: 0; right: 0; border-top: 1px solid var(--ov); z-index: 1; pointer-events: none }
+.st-ref span { position: absolute; right: 0; top: -17px; font-size: 10.5px; color: var(--on-var); background: var(--lowest); padding: 0 4px; border-radius: 4px }
+.st-cols { position: absolute; inset: 0; display: grid; gap: 2px }
+.st-col { position: relative; height: 100%; display: flex; align-items: flex-end; justify-content: center; border-radius: 6px }
+.st-col:hover, .st-col:focus-visible { background: rgba(0, 112, 235, .05) }
+.st-col.on { background: rgba(0, 112, 235, .1) }
+.st-stack { width: min(24px, 70%); display: flex; flex-direction: column-reverse; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; min-height: 0 }
+.st-stack i { flex-basis: 0; min-height: 2px }
+.st-col:hover .st-stack, .st-col:focus-visible .st-stack { filter: brightness(1.08) }
+.st-cap { position: absolute; left: 50%; transform: translateX(-50%); font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--on); pointer-events: none }
+.st-cap.off { color: var(--outline); font-weight: 500 }
+.st-xaxis { display: grid; gap: 2px; margin: 6px 0 0 34px; font-size: 11px; color: var(--outline); text-align: center; font-variant-numeric: tabular-nums }
+.st-xaxis b { color: var(--on-var); font-weight: 600 }
+.st-xaxis .today { color: var(--primary-c); font-weight: 650 }
+.st-xaxis .today b { color: inherit }
+.st-xaxis .monday { color: var(--on-var); font-weight: 600 }
+.st-trend .st-note { margin-top: 8px }
+
+/* тепловая карта */
+.st-heat { display: grid; gap: 3px; align-items: center }
+.st-heat-row { display: contents }
+.st-hh { font-size: 10.5px; color: var(--outline); text-align: center; font-variant-numeric: tabular-nums }
+.st-hd { font-size: 11.5px; color: var(--on-var); font-weight: 500 }
+.st-cell { height: 26px; border-radius: 5px; background: var(--low); outline-offset: 1px }
+.st-cell:hover, .st-cell:focus-visible { outline: 2px solid var(--on-pfv) }
+.st-cell.on { outline: 2px solid var(--on) }
+.st-scale { display: flex; align-items: center; gap: 3px; margin: 10px 0 0 33px; font-size: 11px; color: var(--outline) }
+.st-scale i { width: 18px; height: 10px; border-radius: 3px }
+.st-scale span:first-child { margin-right: 4px }
+.st-scale span:last-child { margin-left: 4px }
+
+/* части целого */
+.st-parts-grid { display: flex; flex-direction: column; gap: 16px }
+.st-parts h3 { font-size: 12.5px; font-weight: 600; color: var(--on-var); margin-bottom: 6px }
+.st-seg { display: flex; gap: 2px; height: 8px; margin-bottom: 4px }
+.st-seg i { flex-basis: 0; min-width: 3px; border-radius: 2px }
+.st-seg i:first-child { border-radius: 4px 2px 2px 4px }
+.st-seg i:last-child { border-radius: 2px 4px 4px 2px }
+.st-seg i:only-child { border-radius: 4px }
+.st-parts ul { list-style: none }
+.st-parts button { width: 100%; display: grid; grid-template-columns: 10px minmax(0, 1fr) 36px 42px; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 8px; text-align: left; font-size: 12.5px }
+.st-parts button:hover, .st-parts button:focus-visible { background: var(--low) }
+.st-parts button.on { background: rgba(216, 226, 255, .6) }
+.st-parts button small { color: var(--outline); text-align: right; font-variant-numeric: tabular-nums }
+.st-parts button b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums }
+
+/* список встреч */
+.st-list { position: sticky; top: 64px; background: var(--lowest); border: 1px solid var(--line); border-radius: 14px; display: flex; flex-direction: column;
+  max-height: calc(100vh - 132px); min-height: 240px; overflow: hidden }
+.st-list > header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px }
+.st-list h2 { font-size: 14.5px; font-weight: 650 }
+.st-list h2 span { font-weight: 500; color: var(--outline); font-size: 12.5px; margin-left: 4px }
+.st-chip { align-self: flex-start; display: inline-flex; gap: 6px; align-items: center; padding: 3px 6px 3px 10px; border-radius: 999px;
+  background: var(--primary-fixed); color: var(--on-pfv); font-size: 12px; font-weight: 550; max-width: 100% }
+.st-chip span { font-size: 15px; line-height: 1; padding: 0 2px }
+.st-list-body { overflow-y: auto; padding: 4px 6px 10px }
+.st-list-body h3 { position: sticky; top: 0; background: var(--lowest); font-size: 11.5px; font-weight: 650; color: var(--on-var); padding: 8px 8px 4px; text-transform: none }
+.st-mt { width: 100%; display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 6px 8px; border-radius: 8px; text-align: left }
+.st-mt:hover:not(:disabled), .st-mt:focus-visible { background: var(--low) }
+.st-mt:disabled { opacity: 1 }
+.st-mt time { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; display: flex; flex-direction: column; line-height: 1.25 }
+.st-mt time small { font-weight: 400; color: var(--outline) }
+.st-mt-main { min-width: 0 }
+.st-mt-main b { display: block; font-weight: 550; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.st-mt-main small { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--outline); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.st-mt-main small .st-sw { width: 8px; height: 8px; border-radius: 2px }
+.st-mt em { font-style: normal; font-size: 12px; color: var(--on-var); white-space: nowrap }
+.st-empty { padding: 20px 10px; color: var(--outline); text-align: center }
+
+/* подсказка */
+.st-tip { position: fixed; z-index: 50; transform: translate(-50%, calc(-100% - 12px)); pointer-events: none; background: var(--lowest);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(20, 30, 60, .16); padding: 8px 10px; font-size: 12px;
+  display: flex; flex-direction: column; gap: 2px; min-width: 140px; max-width: 260px; color: var(--on-var) }
+.st-tip > b { font-size: 15px; color: var(--on); font-weight: 650 }
+.st-tip-row { display: flex; align-items: center; gap: 6px }
+.st-tip-row i { width: 10px; height: 2px; border-radius: 1px; flex: none }
+.st-tip-row b { color: var(--on); font-weight: 600 }
+.st-tip-hint { color: var(--primary-c) }
+
+/* ширину считаем по самой странице, а не по окну: справа может быть открыта панель встречи */
+.stats-page { container: stpage / inline-size }
+.st-main { container: stmain / inline-size }
+@container stpage (max-width: 1180px) {
+  .st-layout { grid-template-columns: minmax(0, 1fr) }
+  .st-list { position: static; max-height: 560px }
+}
+@container stmain (max-width: 860px) {
+  .st-row { grid-template-columns: minmax(0, 1fr) }
+  .st-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .st-tile.hero { grid-row: auto; grid-column: 1 / -1 }
+}
+@container stmain (max-width: 560px) {
+  .st-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .st-tile.hero strong { font-size: 40px }
+  .st-rank button { grid-template-columns: minmax(0, 1fr) auto }
+  .st-rank button .st-track { grid-column: 1 / -1; grid-row: 2 }
+}
+@container stpage (max-width: 560px) {
+  .st-top, .st-layout { padding-left: 12px; padding-right: 12px }
+  .st-scope { margin-left: 12px; margin-right: 12px }
+}

@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from meetbot import categories as cats  # noqa: E402
+from meetbot import categories as cats, stats, workhours  # noqa: E402
 from meetbot.app import Handler  # noqa: E402
 from meetbot.db import Database  # noqa: E402
 from meetbot.fake import ME, FakeCalendar  # noqa: E402
@@ -1052,6 +1052,101 @@ class CategoryEditor(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/categories/test", {"categories": []})[0], 400)
         self.assertEqual(self.call("POST", "/api/categories/test", {"categories": [], "invite_id": 99999})[0], 404)
         self.assertEqual(self.call("POST", "/api/categories/test", {"categories": [], "invite_id": inv["id"], "llm": "да"})[0], 400)
+
+
+class Stats(unittest.TestCase):
+    """Статистика: только встречи с другими людьми; записи, где я один, — отдельно, с причиной."""
+
+    def setUp(self):
+        self.fake = FakeCalendar()
+        self.worker = Worker(Database(os.path.join(tempfile.mkdtemp(), "meet.db")), lambda: self.fake)
+
+    @staticmethod
+    def _ev(subject, day, start, end, people, fb="Busy", **kw):
+        tz = local_tz()
+        at = lambda hm: datetime.combine(day, datetime.strptime(hm, "%H:%M").time(), tz).isoformat()
+        e = {"id": subject, "subject": subject, "start": at(start), "end": at(end), "all_day": False, "cancelled": False,
+             "free_busy": fb, "my_response": "Accept", "is_meeting": people != 0, "people_count": people,
+             "organizer": "boss@sigma.example.ru", "organizer_name": "Начальник", "recurring": False, "location": ""}
+        e.update(kw)
+        return e
+
+    def test_rules_of_the_count(self):
+        tz = local_tz()
+        mon = datetime.now(tz).date() + timedelta(days=28)
+        mon -= timedelta(days=mon.weekday())
+        tue = mon + timedelta(days=1)
+        legacy = self._ev("Старый кэш", mon, "16:30", "17:00", 0)
+        del legacy["people_count"]  # встреча из кэша до подсчёта участников: решает is_meeting
+        legacy["is_meeting"] = False
+        events = [
+            self._ev("Синк", mon, "10:00", "11:00", 2),
+            self._ev("1:1", mon, "11:00", "11:30", 1),             # встык с «Синком»
+            self._ev("Разбор", mon, "11:15", "11:45", 3),          # пересекается с «1:1»
+            self._ev("Обед", mon, "13:00", "14:00", 0, fb="Free"),  # я один и «Свободен» — перерыв, не фокус
+            self._ev("Отчёт", mon, "15:00", "16:00", 0),           # я один, «Занят» — это и есть фокус
+            legacy,
+            dict(self._ev("Отпуск", tue, "00:00", "00:00", 0, fb="OOF"), all_day=True,
+                 end=datetime.combine(tue + timedelta(days=1), datetime.min.time(), tz).isoformat()),
+        ]
+        wh = workhours.from_settings({"work_days": [0, 1, 2, 3, 4], "work_start": "09:00", "work_end": "18:00"},
+                                     int(datetime.now(tz).utcoffset().total_seconds() // 60))
+        start = datetime.combine(mon, datetime.min.time(), tz)
+        res = stats.summarize(events, start, start + timedelta(days=2), wh, datetime.now(tz))
+        t = res["totals"]
+        self.assertEqual([m["subject"] for m in res["meetings"]], ["Синк", "1:1", "Разбор"])
+        self.assertEqual((t["count"], t["minutes"], t["back_to_back"], t["overlaps"]), (3, 120, 1, 1))
+        self.assertEqual(t["work_minutes"], 540)  # вторник — отпуск на весь день
+        self.assertEqual(t["focus_minutes"], 60 + 75 + 240)  # 9–10, 11:45–13:00, 14–18 (свой блок «Отчёт» не мешает)
+        reasons = {x["reason"]: x["count"] for x in res["excluded"]}
+        self.assertEqual(reasons, {"solo": 3, "all_day": 1})
+        self.assertEqual({p["key"]: p["count"] for p in res["sizes"]}, {"1:1": 1, "3–5": 2})
+        self.assertEqual([d["date"] for d in res["days"]], [mon.isoformat(), tue.isoformat()])
+        self.assertTrue(res["days"][1]["off"])
+
+    def test_week_without_solo_records(self):
+        tz = local_tz()
+        anchor = datetime.now(tz).date() + timedelta(days=21)  # дальше приглашений тестового календаря
+        mon = anchor - timedelta(days=anchor.weekday())
+        block = datetime.combine(mon + timedelta(days=1), datetime.strptime("09:00", "%H:%M").time(), tz)
+        self.worker.create_meeting("Работа над отчётом", block, block + timedelta(hours=1), [])
+        d = self.worker.stats("week", anchor)
+        subjects = [m["subject"] for m in d["meetings"]]
+        self.assertNotIn("Обед", subjects)
+        self.assertNotIn("Работа над отчётом", subjects)
+        solo = next(x for x in d["excluded"] if x["reason"] == "solo")
+        self.assertEqual({e["subject"] for e in solo["examples"]}, {"Обед", "Работа над отчётом"})
+        self.assertIn("Встреча лидеров", subjects)  # общебанковское от другого организатора — встреча, не личная запись
+        t = d["totals"]
+        self.assertEqual(t["count"], len(d["meetings"]))
+        self.assertEqual(t["minutes"], sum(m["minutes"] for m in d["meetings"]))
+        self.assertEqual(t["minutes"], sum(c["minutes"] for c in d["categories"]))
+        self.assertEqual((d["start"], d["end"]), (mon.isoformat(), (mon + timedelta(days=6)).isoformat()))
+        self.assertEqual(len(d["trend"]), stats.TREND_WEEKS)
+        self.assertTrue(d["trend"][-1]["in_period"])
+        self.assertEqual(d["trend"][-1]["minutes"], t["minutes"])
+        self.assertNotIn(ME, [o["email"] for o in d["organizers"]])
+        month = self.worker.stats("month", anchor)
+        self.assertEqual(month["start"], anchor.replace(day=1).isoformat())
+        self.assertGreater(month["totals"]["count"], t["count"])
+
+
+class StatsApi(unittest.TestCase):
+    setUpClass = classmethod(Api.setUpClass.__func__)
+    tearDownClass = classmethod(Api.tearDownClass.__func__)
+    call = Api.call
+
+    def test_stats_endpoint(self):
+        status, d, _ = self.call("GET", "/api/stats?period=week")
+        self.assertEqual(status, 200, d)
+        self.assertNotIn("Обед", [m["subject"] for m in d["meetings"]])
+        self.assertEqual(d["period"], "week")
+        self.assertIn("totals", d["prev"])
+        self.assertEqual(self.call("GET", "/api/stats?period=month&date=2026-02-10")[1]["end"], "2026-02-28")
+        self.assertEqual(self.call("GET", "/api/stats?period=year")[0], 400)
+        self.assertEqual(self.call("GET", "/api/stats?date=10.02.2026")[0], 400)
+        feed = self.call("GET", "/api/assistant/feed")[1]
+        self.assertGreaterEqual(feed["week_stats"].get("solo_count", 0), 0)
 
 
 class DraftTime(unittest.TestCase):

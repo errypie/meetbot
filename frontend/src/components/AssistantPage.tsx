@@ -46,16 +46,18 @@ interface Props {
   resizing: null | 'side' | 'insp'
   onResize: (which: 'side' | 'insp') => void
   onResetSize: (which: 'side' | 'insp') => void
+  /** Перейти на страницу «Статистика» */
+  onOpenStats?: () => void
 }
 
 /** Нагрузка недели: цифры и часы по дням столбиками. */
-function Audit({ stats }: { stats: WeekStats }) {
+function Audit({ stats, onOpenStats }: { stats: WeekStats; onOpenStats?: () => void }) {
   const max = Math.max(1, ...stats.by_day.map(d => d.hours))
   return <div className="assistant-audit">
     <div className="audit-head">
       <span><b>{stats.meetings_count}</b> встреч</span>
       <span><b>{stats.total_hours}</b> ч на встречах</span>
-      <span><b>{stats.focus_hours}</b> ч на фокус</span>
+      <span><b>{stats.focus_hours}</b> ч окон для фокуса</span>
       <span className={stats.load_pct > 70 ? 'hot' : ''}><b>{stats.load_pct}%</b> нагрузки</span>
     </div>
     <div className="audit-bars">
@@ -65,6 +67,8 @@ function Audit({ stats }: { stats: WeekStats }) {
         <small>{day.day}</small>
       </div>)}
     </div>
+    <p className="audit-foot">Только встречи с другими людьми{stats.solo_count ? ` — ${stats.solo_count} ${stats.solo_count === 1 ? 'запись' : stats.solo_count < 5 ? 'записи' : 'записей'}, где вы один, не учтены` : ''}.
+      {onOpenStats && <> <button className="link" onClick={onOpenStats}>Подробная статистика →</button></>}</p>
   </div>
 }
 
@@ -361,7 +365,7 @@ export function AssistantPage(p: Props) {
                       <p className="assistant-text">{message.text}</p>
                       {message.kind === 'draft' && <DraftCard message={message} busy={pending === 'commit'} onCommit={commit}
                         onEdit={slot => editDraft(message, slot)} onOpen={id => p.onOpenEvent(id)} />}
-                      {message.kind === 'audit' && <Audit stats={message.payload} />}
+                      {message.kind === 'audit' && <Audit stats={message.payload} onOpenStats={p.onOpenStats} />}
                       {message.kind === 'respond' && <ReplyCard message={message} answered={answeredIds} busy={pending === 'reply'} onCommit={reply}
                         onOpen={id => p.onOpenEvent(id)} />}
                     </>}
@@ -378,7 +382,7 @@ export function AssistantPage(p: Props) {
               {openInvites.length ? openInvites.map(inv => inviteCard(inv.id))
                 : <div className="empty">Нет приглашений, ожидающих ответа.<br />Ассистент проверяет почту в фоне.</div>}
             </>}
-            {feed && section === 'audit' && <><h2>Аудит нагрузки недели</h2><Audit stats={feed.week_stats} /></>}
+            {feed && section === 'audit' && <><h2>Аудит нагрузки недели</h2><Audit stats={feed.week_stats} onOpenStats={p.onOpenStats} /></>}
             {section === 'agenda' && <div className="assistant-context inline">{context}</div>}
             {pending === 'refresh' && feed && <Loading kind="calendar" inline className="assistant-status" />}
             {error && <p className="assistant-error" role="alert">{error}</p>}
