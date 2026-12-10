@@ -132,7 +132,15 @@ python3 -m meetbot --fake
 
 API будет на http://127.0.0.1:8780/api, контракт — на http://127.0.0.1:8780/openapi.yaml.
 
-На рабочем Linux-АРМ:
+На рабочем Linux-АРМ (установка в `systemd --user` без root):
+
+```bash
+./install.sh
+```
+
+Обновить репозиторий и зависимости: `./install.sh --update`. Удалить сервис (данные и код останутся): `./install.sh --uninstall`. Все параметры: `./install.sh --help`.
+
+Либо вручную без systemd:
 
 ```bash
 python3 -m venv .venv
