@@ -5,6 +5,67 @@
 
 Интерфейс календаря и страница «Ассистент» собраны в `web/`. Для проверки можно запустить тестовый календарь (`--fake`).
 
+## Быстрая установка на Linux-АРМ (одной командой)
+
+Root-права и Node.js не нужны: собранный интерфейс уже лежит в `web/`, а сервис запускается как `systemd --user`.
+
+### Требования и зависимости
+
+- **ОС**: Linux с `systemd --user` (обычная пользовательская сессия, запускать без `sudo`)
+- **Python**: `python3 >= 3.9` (скрипт сам создаст `.venv`; если нет `python3-venv`, автоматически поставит `virtualenv` через `pip --user`)
+- **Git**: для клонирования и обновлений (`wget` или `curl` для скачивания установщика)
+- **Python-зависимости**: только `exchangelib>=5.0` из `requirements.txt` (ставится автоматически в `.venv`)
+- **Для Exchange SSO**: системная библиотека `libgssapi_krb5.so.2` и активная доменная Kerberos/KCM-сессия (`KRB5CCNAME=KCM: klist`)
+
+### Установка одной командой
+
+Через `wget`:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/errypie/meetbot/main/install.sh | bash
+```
+
+Или через `curl`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/errypie/meetbot/main/install.sh | bash
+```
+
+Если нужен внутренний Git, корпоративное зеркало PyPI, другая папка или порт:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/errypie/meetbot/main/install.sh | bash -s -- \
+  --git-base https://git.example.com/team \
+  --pip-index https://pypi.example.com/simple \
+  --root /home/work/<папка> \
+  --port 8780
+```
+
+Что делает `install.sh`:
+1. Находит рабочую папку (`/home/work/<пользователь>` или `~/meetbot-app`) и клонирует репозиторий `meetbot`.
+2. Создаёт изолированное окружение `.venv` и ставит зависимости из `requirements.txt`.
+3. Сохраняет корпоративный прокси (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`) и корневые сертификаты (`SSL_CERT_FILE`/`REQUESTS_CA_BUNDLE`) в `<root>/meetbot-config/install.env` (права `0600`) и создаёт `local.env` для своих переменных.
+4. Создаёт и включает юнит `~/.config/systemd/user/meetbot.service` (`KRB5CCNAME=KCM:`, `NoNewPrivileges=true`, `UMask=0077`, автоперезапуск при падении).
+5. Запускает сервис и ждёт, пока откроется `http://127.0.0.1:8780`.
+
+### Обновление, удаление и управление сервисом
+
+```bash
+# Обновить репозиторий, зависимости и перезапустить сервис
+wget -qO- https://raw.githubusercontent.com/errypie/meetbot/main/install.sh | bash -s -- --update
+# или из папки репозитория: ./install.sh --update
+
+# Остановить и удалить systemd-сервис (код, база meet_data и секреты сохраняются)
+wget -qO- https://raw.githubusercontent.com/errypie/meetbot/main/install.sh | bash -s -- --uninstall
+
+# Состояние, логи и перезапуск
+systemctl --user status meetbot
+journalctl --user -u meetbot -f
+systemctl --user restart meetbot
+```
+
+Все параметры установщика: `./install.sh --help`. После старта откройте `http://127.0.0.1:8780` и в «Настройки» укажите `ews_server` (только DNS-имя), `ews_email` и при необходимости `ca_bundle`, а в «Настройки → GigaCode» нажмите «Войти в GigaCode».
+
 ## Из чего состоит
 
 ```text
@@ -26,8 +87,12 @@ Exchange (EWS, Kerberos/KCM) ──> meetbot :8780 ──> https://<контур
 | `meetbot/worker.py` | Фоновый опрос приглашений, операции для API, подсказки к ошибкам |
 | `meetbot/gigacode.py` | GigaCode внутри meetbot: вход по ссылке, свежий токен, каталог моделей, чат в формате OpenAI |
 | `meetbot/llm.py` | Клиент модели для ассистента: `complete(prompt, system, history)` и `chat({messages})` поверх `gigacode.py` |
-| `meetbot/db.py` | SQLite: настройки, приглашения (дедуп по Message-ID), состояние опроса, ошибки |
+| `meetbot/assistant.py` | Логика страницы «Ассистент»: сводка дня, саммари приглашений, диалог, черновики встреч |
+| `meetbot/replies.py` | Карточки действий и ответы в чате ассистента |
+| `meetbot/stats.py` | Аналитика страницы «Статистика»: загрузка по неделям/месяцам, фокус-время, разбивка по категориям |
+| `meetbot/db.py` | SQLite: настройки, кэш календаря/фото/контактов, приглашения (дедуп по Message-ID), журнал отладки `ai_log`, ошибки |
 | `meetbot/app.py` | HTTP API |
+| `install.sh` | Установщик на Linux-АРМ без root (создаёт `.venv`, конфиг окружения и сервис `systemd --user`) |
 | `openapi.yaml` | Контракт API для фронта |
 | `frontend/` | Веб-интерфейс: React + TypeScript + Vite |
 | `web/` | Собранный фронт (`npm run build`), meetbot отдаёт его с корня. Хранится в git, поэтому для запуска npm не нужен |
@@ -122,9 +187,9 @@ npm --prefix frontend run build
 Для разработки с горячей перезагрузкой при запущенном meetbot:
 `npm --prefix frontend run dev` (http://localhost:5173, запросы `/api` проксируются на 8780).
 
-## Запуск
+## Локальный и ручной запуск
 
-Для разработки фронта, на любой машине, без Exchange:
+Для разработки фронта на любой машине без Exchange (тестовый календарь):
 
 ```bash
 python3 -m meetbot --fake
@@ -132,23 +197,11 @@ python3 -m meetbot --fake
 
 API будет на http://127.0.0.1:8780/api, контракт — на http://127.0.0.1:8780/openapi.yaml.
 
-На рабочем Linux-АРМ (установка в `systemd --user` без root):
-
-```bash
-./install.sh
-```
-
-Обновить репозиторий и зависимости: `./install.sh --update`. Удалить сервис (данные и код останутся): `./install.sh --uninstall`. Все параметры: `./install.sh --help`.
-
-Либо вручную без systemd:
+Ручной запуск на Linux-АРМ без `systemd` (для автоматической установки в `systemd --user` см. раздел [«Быстрая установка на Linux-АРМ»](#быстрая-установка-на-linux-арм-одной-командой) выше):
 
 ```bash
 python3 -m venv .venv
-```
-```bash
 .venv/bin/pip install -r requirements.txt
-```
-```bash
 KRB5CCNAME=KCM: .venv/bin/python -m meetbot
 ```
 

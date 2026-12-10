@@ -8,15 +8,17 @@ trap 'status=$?; printf "Ошибка: install.sh, строка %s, код %s\n"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 UNIT_DIR="$CONFIG_DIR/systemd/user"
 DEFAULT_PORT=8780
+DEFAULT_GIT_BASE="https://github.com/errypie"
 
 usage() {
     cat <<'EOF'
 Использование: ./install.sh [параметры]
+   или:        wget -qO- https://raw.githubusercontent.com/errypie/meetbot/main/install.sh | bash -s -- [параметры]
 
 Запуск из клона meetbot: сервис ставится из текущей папки, адрес берётся из origin.
-Запуск отдельным файлом: нужен --git-base, репозиторий ставится в --root.
+Запуск одной командой / отдельным файлом: репозиторий ставится в --root (по умолчанию с GitHub).
 
-  --git-base URL    адрес группы или репозитория meetbot, например https://git.example.com/team
+  --git-base URL    адрес группы или репозитория meetbot (по умолчанию https://github.com/errypie)
   --root DIR        куда ставить (по умолчанию рядом с meetbot или /home/work/<пользователь>)
   --port PORT       порт веб-интерфейса и API (по умолчанию 8780)
   --pip-index URL   внутреннее зеркало пакетов
@@ -240,18 +242,22 @@ main() {
     check_systemd
     command -v git >/dev/null || die "нужен git"
 
-    local self_dir meet_dir origin
-    self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    local self_dir="" meet_dir origin
+    if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]:-}" ]; then
+        self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    fi
     read_installed
     if [ -n "$PREV_MEET" ] && [ -f "$PREV_MEET/meetbot/__main__.py" ] && [ -z "$ROOT" ]; then
         # сервис уже стоит: работаем с его папкой, откуда бы ни запустили скрипт
         meet_dir=$PREV_MEET
         ROOT=$(dirname "$PREV_MEET")
-        [ "$self_dir" = "$PREV_MEET" ] || echo "Сервис работает из $PREV_MEET — обновляю его, а не копию в $self_dir"
+        if [ -n "$self_dir" ] && [ "$self_dir" != "$PREV_MEET" ]; then
+            echo "Сервис работает из $PREV_MEET — обновляю его, а не копию в $self_dir"
+        fi
         PORT=${PORT:-$PREV_PORT}
         origin=$(git -C "$meet_dir" remote get-url origin 2>/dev/null || true)
         GIT_BASE=${GIT_BASE:-${origin%/*}}
-    elif [ -f "$self_dir/meetbot/__main__.py" ]; then
+    elif [ -n "$self_dir" ] && [ -f "$self_dir/meetbot/__main__.py" ]; then
         meet_dir=$self_dir
         ROOT=${ROOT:-$(dirname "$self_dir")}
         origin=$(git -C "$self_dir" remote get-url origin 2>/dev/null || true)
@@ -260,6 +266,7 @@ main() {
         ROOT=${ROOT:-$(default_root)}
         [ -n "$ROOT" ] || die "не понял, какая папка в /home/work ваша: укажите --root /home/work/<папка>"
         meet_dir=$ROOT/meetbot
+        GIT_BASE=${GIT_BASE:-$DEFAULT_GIT_BASE}
     fi
     PORT=${PORT:-$DEFAULT_PORT}
     case $PORT in
