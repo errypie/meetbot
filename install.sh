@@ -32,22 +32,58 @@ say() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'Внимание: %s\n' "$*" >&2; }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 
-# Рабочая папка в /home/work. Её имя не всегда совпадает с логином (DOMAIN\user, user@domain или другой логин),
-# поэтому ищем и свою папку там. Пусто — не нашли однозначно, нужен --root.
+# Рабочая папка в /home/work. Её имя может быть как полным доменным логином (user@sigma.example.ru),
+# так и коротким (без DOMAIN\ и @домен), поэтому проверяем точные варианты и ищем свою папку в /home/work.
+# Пусто — не нашли однозначно, нужен --root.
 default_root() {
-    local name d owned=()
-    name=$(id -un)
-    name=${name##*\\}
-    name=${name%%@*}
-    if [ -d "/home/work/$name" ] && [ -w "/home/work/$name" ]; then
-        printf '%s' "/home/work/$name"
-        return
-    fi
-    if [ -d /home/work ]; then
-        for d in /home/work/*/; do
-            [ -O "$d" ] && [ -w "$d" ] && owned+=("${d%/}")
+    local work_dir=${1:-/home/work}
+    local raw short home_base cand d base low_base low_short
+    local matched=() domain_owned=() domain_writable=() owned=()
+    raw=$(id -un)
+    home_base=$(basename "${HOME%/}")
+    short=${raw##*\\}
+    short=${short%%@*}
+
+    case "${HOME%/}" in
+        "$work_dir"/*)
+            if [ -d "$HOME" ] && [ -w "$HOME" ]; then
+                printf '%s' "${HOME%/}"
+                return 0
+            fi ;;
+    esac
+
+    for cand in "$raw" "$home_base" "$short"; do
+        [ -n "$cand" ] || continue
+        if [ -d "$work_dir/$cand" ] && [ -w "$work_dir/$cand" ]; then
+            printf '%s' "$work_dir/$cand"
+            return 0
+        fi
+    done
+
+    if [ -d "$work_dir" ]; then
+        low_short=$(printf '%s' "$short" | tr '[:upper:]' '[:lower:]')
+        for d in "$work_dir"/*/; do
+            [ -d "$d" ] && [ -w "$d" ] || continue
+            d=${d%/}
+            base=${d##*/}
+            low_base=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+            if [ -n "$low_short" ] && { [ "${low_base%%@*}" = "$low_short" ] || [ "${low_base##*@}" = "$low_short" ]; }; then
+                matched+=("$d")
+            fi
+            if [[ "$base" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+\.[A-Za-z]{2,}$ ]] || \
+               [[ "$base" =~ ^[A-Za-z0-9._-]+\.[A-Za-z]{2,}@[A-Za-z0-9._-]+$ ]]; then
+                domain_writable+=("$d")
+                [ -O "$d" ] && domain_owned+=("$d")
+            fi
+            [ -O "$d" ] && owned+=("$d")
         done
-        if [ "${#owned[@]}" = 1 ]; then
+        if [ "${#matched[@]}" = 1 ]; then
+            printf '%s' "${matched[0]}"
+        elif [ "${#domain_owned[@]}" = 1 ]; then
+            printf '%s' "${domain_owned[0]}"
+        elif [ "${#domain_writable[@]}" = 1 ]; then
+            printf '%s' "${domain_writable[0]}"
+        elif [ "${#owned[@]}" = 1 ]; then
             printf '%s' "${owned[0]}"
         fi
         return 0  # пустой результат позволит main показать подсказку про --root
