@@ -29,7 +29,7 @@ Exchange (EWS, Kerberos/KCM) ──> meetbot :8780 ──> https://<контур
 | `meetbot/db.py` | SQLite: настройки, приглашения (дедуп по Message-ID), состояние опроса, ошибки |
 | `meetbot/app.py` | HTTP API |
 | `openapi.yaml` | Контракт API для фронта |
-| `frontend/` | Веб-интерфейс: React + TypeScript + Vite, дизайн «Apple + командная строка» из `design/` |
+| `frontend/` | Веб-интерфейс: React + TypeScript + Vite |
 | `web/` | Собранный фронт (`npm run build`), meetbot отдаёт его с корня. Хранится в git, поэтому для запуска npm не нужен |
 
 ## Фронтенд
